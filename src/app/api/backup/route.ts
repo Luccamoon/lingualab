@@ -1,25 +1,59 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/server/prisma';
-import { toCard, toSession, toAttempt, toLecture, toSetting, fromCard, fromSession, fromAttempt } from '@/lib/server/mappers';
-import type { Backup } from '@/db/backup';
+import { authOr401 } from '@/lib/server/http';
+import { toCard, toSession, toAttempt, toLecture, toSetting } from '@/lib/server/mappers';
+import { newId } from '@/lib/id';
+import type { Backup, BackupProgress } from '@/db/backup';
 
 export const runtime = 'nodejs';
-// Next 14 caches GET handlers that never read the request; an export must never be a build-time snapshot.
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
-  const [cards, sessions, attempts, lectures, settings] = await Promise.all([
-    prisma.card.findMany(),
-    prisma.session.findMany(),
-    prisma.attempt.findMany(),
-    prisma.lecture.findMany({ include: { segments: true } }),
-    prisma.setting.findMany(),
+export async function GET(req: NextRequest) {
+  const auth = await authOr401(req);
+  if (auth instanceof NextResponse) return auth;
+
+  const [ownCards, progress, sessions, lectures, settings] = await Promise.all([
+    prisma.card.findMany({ where: { ownerId: auth.id } }),
+    prisma.userCard.findMany({ where: { userId: auth.id } }),
+    prisma.session.findMany({ where: { userId: auth.id } }),
+    prisma.lecture.findMany({ where: { userId: auth.id }, include: { segments: true } }),
+    prisma.userSetting.findMany({ where: { userId: auth.id } }),
   ]);
+  const sessionIds = sessions.map((s) => s.id);
+  const attempts = sessionIds.length
+    ? await prisma.attempt.findMany({ where: { sessionId: { in: sessionIds } } })
+    : [];
+
+  const byCard = new Map(progress.map((p) => [p.cardId, p]));
   const backup: Backup = {
     app: 'lingualab',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
-    cards: cards.map(toCard),
+    cards: ownCards.map((row) => {
+      const p = byCard.get(row.id);
+      return toCard({
+        ...row,
+        due: p?.due ?? new Date(),
+        interval: p?.interval ?? 0,
+        ease: p?.ease ?? 2.5,
+        reps: p?.reps ?? 0,
+        lapses: p?.lapses ?? 0,
+        lastReview: p?.lastReview ?? null,
+        firstReview: p?.firstReview ?? null,
+      });
+    }),
+    progress: progress.map((p): BackupProgress => ({
+      cardId: p.cardId,
+      srs: {
+        due: p.due.toISOString(),
+        interval: p.interval,
+        ease: p.ease,
+        reps: p.reps,
+        lapses: p.lapses,
+      },
+      lastReview: p.lastReview?.toISOString(),
+      firstReview: p.firstReview?.toISOString(),
+    })),
     sessions: sessions.map(toSession),
     attempts: attempts.map(toAttempt),
     lectures: lectures.map(toLecture),
@@ -29,30 +63,90 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await authOr401(req);
+  if (auth instanceof NextResponse) return auth;
+
   const backup = (await req.json()) as Backup;
-  if (backup.app !== 'lingualab' || backup.version !== 1) {
-    return NextResponse.json({ error: 'not a valid LinguaLab v1 backup' }, { status: 400 });
+  if (backup.app !== 'lingualab' || backup.version !== 2) {
+    return NextResponse.json({ error: 'not a valid LinguaLab v2 backup' }, { status: 400 });
   }
+
   await prisma.$transaction(async (tx) => {
-    await tx.segment.deleteMany();
-    await tx.lecture.deleteMany();
-    await tx.attempt.deleteMany();
-    await tx.session.deleteMany();
-    await tx.card.deleteMany();
-    await tx.setting.deleteMany();
-    if (backup.cards.length) await tx.card.createMany({ data: backup.cards.map(fromCard) });
-    if (backup.sessions.length) await tx.session.createMany({ data: backup.sessions.map(fromSession) });
-    if (backup.attempts.length) await tx.attempt.createMany({ data: backup.attempts.map(fromAttempt) });
+    // Wipe ONLY this user's rows. Shared deck cards and other users are never touched.
+    const ownSessions = await tx.session.findMany({ where: { userId: auth.id }, select: { id: true } });
+    await tx.attempt.deleteMany({ where: { sessionId: { in: ownSessions.map((s) => s.id) } } });
+    await tx.session.deleteMany({ where: { userId: auth.id } });
+    await tx.lecture.deleteMany({ where: { userId: auth.id } });
+    await tx.userSetting.deleteMany({ where: { userId: auth.id } });
+    await tx.userCard.deleteMany({ where: { userId: auth.id } });
+    await tx.card.deleteMany({ where: { ownerId: auth.id } });
+
+    for (const c of backup.cards) {
+      await tx.card.create({
+        data: {
+          id: c.id,
+          surface: c.surface,
+          translation: c.translation ?? null,
+          phonetic: c.phonetic ?? null,
+          audioUrl: c.audioUrl ?? null,
+          context: c.context ?? null,
+          source: c.source,
+          ownerId: auth.id,
+        },
+      });
+    }
+
+    for (const p of backup.progress) {
+      const exists = await tx.card.findUnique({ where: { id: p.cardId }, select: { id: true } });
+      if (!exists) continue;
+      await tx.userCard.create({
+        data: {
+          userId: auth.id,
+          cardId: p.cardId,
+          due: new Date(p.srs.due),
+          interval: p.srs.interval,
+          ease: p.srs.ease,
+          reps: p.srs.reps,
+          lapses: p.srs.lapses,
+          lastReview: p.lastReview ? new Date(p.lastReview) : null,
+          firstReview: p.firstReview ? new Date(p.firstReview) : null,
+        },
+      });
+    }
+
+    for (const s of backup.sessions) {
+      await tx.session.create({
+        data: {
+          id: s.id,
+          userId: auth.id,
+          type: s.type,
+          startedAt: new Date(s.startedAt),
+          endedAt: s.endedAt ? new Date(s.endedAt) : null,
+          wpm: s.metrics.wpm ?? null,
+          accuracy: s.metrics.accuracy ?? null,
+          seen: s.metrics.seen,
+          correct: s.metrics.correct,
+        },
+      });
+    }
+
+    for (const a of backup.attempts) {
+      await tx.attempt.create({
+        data: { ...a, at: new Date(a.at) },
+      });
+    }
+
     for (const lec of backup.lectures) {
       await tx.lecture.create({
         data: {
           id: lec.id,
+          userId: auth.id,
           title: lec.title,
           audioUrl: lec.audioUrl ?? null,
           createdAt: new Date(),
           segments: {
             create: lec.transcript.map((s, i) => ({
-              id: `${lec.id}-seg-${i}`,
+              id: newId('seg-'),
               order: i,
               start: s.start,
               end: s.end,
@@ -62,11 +156,13 @@ export async function POST(req: NextRequest) {
         },
       });
     }
-    if (backup.settings.length) {
-      await tx.setting.createMany({
-        data: backup.settings.map((s) => ({ key: s.key, value: JSON.stringify(s.value) })),
+
+    for (const s of backup.settings) {
+      await tx.userSetting.create({
+        data: { id: newId('set-'), userId: auth.id, key: s.key, value: JSON.stringify(s.value) },
       });
     }
   });
+
   return NextResponse.json({ ok: true });
 }

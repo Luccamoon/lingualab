@@ -20,7 +20,7 @@ export function BackupPanel() {
     a.click();
     URL.revokeObjectURL(url);
     setMessage(
-      `Exported ${backup.cards.length} cards, ${backup.sessions.length} sessions, ${backup.attempts.length} attempts.`,
+      `Exported ${backup.cards.length} own cards, ${backup.progress.length} progress rows, ${backup.sessions.length} sessions, ${backup.attempts.length} attempts.`,
     );
   }
 
@@ -31,7 +31,7 @@ export function BackupPanel() {
       const parsed: unknown = JSON.parse(await file.text());
       const backup = validateBackup(parsed);
       const ok = window.confirm(
-        `Restore this backup?\n\n${backup.cards.length} cards · ${backup.sessions.length} sessions · ${backup.attempts.length} attempts\n\nThis REPLACES all current local data.`,
+        `Restore this backup?\n\n${backup.cards.length} cards · ${backup.sessions.length} sessions · ${backup.attempts.length} attempts\n\nThis replaces your own data only. Shared decks and other accounts are untouched.`,
       );
       if (!ok) return;
       await importAll(backup);
