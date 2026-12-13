@@ -4451,8 +4451,9 @@ git commit -m "fix(ui): translate the sign-out toasts and let the clear-failure 
 
 `scripts/verify-isolation.mjs` 只断言了导出隔离，导入隔离此前只用临时脚本验过一次。
 
-- 在现有备份断言之后，让 bob 用一个**包含 alice 的 cardId、sessionId、lectureId** 的 v2 备份体调用 `POST /api/backup`，断言返回 200。
-- 随后用 prisma 直接核对：alice 的自建卡、会话、讲座、设置行数与导入前完全一致，且 bob 名下没有 alice 的 id 行。
+- 在现有备份断言之后，让 bob 用一个**包含 alice 的 cardId、sessionId、lectureId、settingKey** 的 v2 备份体调用 `POST /api/backup`。人工裁决（修复轮）：这条请求不可能返回 200——这些主键已经属于 alice，唯一约束会让整个事务回滚，所以断言的是**导入被拒绝**（当前实现返回 500，语义是「重复主键整体回滚」，与 Step 3 一致）。
+- 随后用 prisma 直接核对：alice 的自建卡、会话、讲座、设置行数与导入前完全一致，被复用的 id 仍归 alice，alice 的会话没有多出 attempt，bob 没有拿到 alice 的 setting key，bob 自己的行被回滚恢复。
+- 再用 bob 自己的合法备份体导入一次，断言返回 200、行落在 bob 名下且 alice 不受影响——这一条同时在真库上验证 Step 3 的批量写入路径。
 - 至少新增 2 条断言（脚本总断言数从 23 变为 ≥25），不要改其他断言。
 
 - [ ] **Step 6: 迁移脚本能跑正式库，且核对到字段（I8）**
