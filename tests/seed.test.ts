@@ -1,5 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { seedCardId } from '../src/lib/id';
+
+const findMany = vi.fn();
+const createMany = vi.fn();
+
+vi.mock('../src/lib/server/prisma', () => ({
+  prisma: {
+    card: {
+      findMany: (...args: unknown[]) => findMany(...args),
+      createMany: (...args: unknown[]) => createMany(...args),
+    },
+  },
+}));
+
+import { ensureSeeded } from '../src/lib/server/seed';
 
 describe('seedCardId', () => {
   it('depends only on deck and word, never on position', () => {
@@ -17,5 +31,24 @@ describe('seedCardId', () => {
 
   it('keeps decks apart', () => {
     expect(seedCardId('awl', 'system')).not.toBe(seedCardId('cs-term', 'system'));
+  });
+});
+
+describe('ensureSeeded', () => {
+  it('inserts content columns only, never scheduling columns', async () => {
+    findMany.mockResolvedValue([]);
+    createMany.mockResolvedValue({ count: 0 });
+    await ensureSeeded();
+    expect(createMany).toHaveBeenCalledTimes(1);
+    const arg = createMany.mock.calls[0][0] as { data: Record<string, unknown>[] };
+    expect(arg.data.length).toBeGreaterThan(0);
+    for (const row of arg.data) {
+      expect(row).not.toHaveProperty('due');
+      expect(row).not.toHaveProperty('interval');
+      expect(row).not.toHaveProperty('ease');
+      expect(row).not.toHaveProperty('reps');
+      expect(row).not.toHaveProperty('lapses');
+      expect(row).not.toHaveProperty('lastReview');
+    }
   });
 });

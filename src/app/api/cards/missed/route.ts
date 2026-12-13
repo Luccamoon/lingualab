@@ -41,8 +41,19 @@ export async function POST(req: NextRequest) {
       },
       'again',
     );
+    // saveProgress writes progress only; persist the backfilled content fields on the
+    // caller's own card, otherwise the translation the user just supplied is lost.
+    // `existing` comes from `own`, which is already filtered to ownerId: auth.id.
+    await prisma.card.update({
+      where: { id: existing.id },
+      data: {
+        translation: updated.translation ?? null,
+        phonetic: updated.phonetic ?? null,
+        context: updated.context ?? null,
+      },
+    });
     const saved = await saveProgress(auth.id, existing.id, updated);
-    const row = own.find((c) => c.id === existing.id)!;
+    const row = await prisma.card.findUniqueOrThrow({ where: { id: existing.id } });
     return NextResponse.json(mergeCards([row], [saved])[0]);
   }
 

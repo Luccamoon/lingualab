@@ -1,5 +1,4 @@
 import { prisma } from './prisma';
-import { freshSrs } from '../srs';
 import { seedCardId } from '../id';
 import awl from '../../data/awl.json';
 import csTerms from '../../data/cs-terms.json';
@@ -15,8 +14,8 @@ interface SeedEntry {
 const SEED_SOURCES = new Set(['awl', 'cs-term', 'ielts']);
 
 function rows(entries: SeedEntry[], source: string) {
-  const now = new Date();
-  const { interval, ease } = freshSrs();
+  // Content columns only: scheduling lives in UserCard now, and passing the dropped
+  // columns to createMany throws at runtime on any install that is missing a word.
   return entries.map((e) => ({
     id: seedCardId(source, e.surface),
     surface: e.surface,
@@ -24,12 +23,6 @@ function rows(entries: SeedEntry[], source: string) {
     phonetic: e.phonetic,
     context: e.context,
     source,
-    due: now,
-    interval,
-    ease,
-    reps: 0,
-    lapses: 0,
-    lastReview: null,
   }));
 }
 
