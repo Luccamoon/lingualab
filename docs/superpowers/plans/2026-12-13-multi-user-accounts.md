@@ -1144,10 +1144,20 @@ export async function POST(req: NextRequest) {
 // src/app/api/auth/login/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/server/prisma';
-import { normalizeUsername, verifyPassword } from '@/lib/server/password';
+import { hashPassword, normalizeUsername, verifyPassword } from '@/lib/server/password';
 import { createSession } from '@/lib/server/auth';
 import { setSessionCookie } from '@/lib/server/http';
 import { allow, clientIp } from '@/lib/server/ratelimit';
+
+// A well-formed hash of a password nobody can sign in with. Verifying against it
+// costs the same as verifying a real account, so a username that does not exist
+// does not answer faster than a wrong password. It never authenticates anything:
+// the `!user` check below still rejects the request.
+let decoyHashPromise: Promise<string> | null = null;
+function decoyHash(): Promise<string> {
+  if (!decoyHashPromise) decoyHashPromise = hashPassword('lingualab-decoy-password');
+  return decoyHashPromise;
+}
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -1166,7 +1176,9 @@ export async function POST(req: NextRequest) {
   }
 
   const user = username ? await prisma.user.findUnique({ where: { username } }) : null;
-  const ok = user ? await verifyPassword(password, user.passwordHash) : false;
+  // Always spend the same password-verification work, so the response time cannot
+  // be used to enumerate accounts either.
+  const ok = await verifyPassword(password, user?.passwordHash ?? (await decoyHash()));
   // One message for both cases so the endpoint cannot be used to enumerate accounts.
   if (!user || !ok) {
     return NextResponse.json({ error: 'Incorrect username or password.' }, { status: 401 });
@@ -1178,6 +1190,8 @@ export async function POST(req: NextRequest) {
   return res;
 }
 ~~~
+
+> 人工裁决（Task 3 评审遗留）：登录接口对不存在的用户名也执行一次等时的哈希校验（`decoyHash()`），响应耗时不再泄漏账号是否存在。`!user` 仍然拒绝请求，所以这个替身哈希不可能用来登录。
 
 - [ ] **Step 3: 写登出与当前用户接口**
 
