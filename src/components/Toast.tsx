@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useI18n } from '../lib/i18n';
 
 interface ToastItem {
   id: number;
@@ -18,6 +19,7 @@ export function toast(message: string, kind: ToastItem['kind'] = 'error') {
 }
 
 export function ToastHost() {
+  const { t: tr } = useI18n();
   const [items, setItems] = useState<ToastItem[]>([]);
 
   useEffect(() => {
@@ -47,7 +49,7 @@ export function ToastHost() {
               : 'border-emerald-500/40 bg-zinc-900 text-emerald-200'
           }`}
         >
-          <span className="flex-1">{t.message}</span>
+          <span className="flex-1">{tr(t.message)}</span>
           <button
             onClick={() => dismiss(t.id)}
             aria-label="Dismiss notification"

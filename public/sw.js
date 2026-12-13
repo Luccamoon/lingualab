@@ -5,7 +5,7 @@
  *  - GET /api/*: network-first with cache fallback (read offline)
  *  - non-GET /api/* while offline: queue in IndexedDB, replay on 'sync' event
  */
-const VERSION = 'lingualab-v2';
+const VERSION = 'lingualab-v3';
 const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -86,8 +86,27 @@ self.addEventListener('sync', (event) => {
   if (event.tag === 'lingualab-writes') event.waitUntil(replayWrites());
 });
 
+/** Sign-out and sign-in: drop every cached response and every queued offline write. */
+async function clearEverything() {
+  const keys = await caches.keys();
+  await Promise.all(keys.map((k) => caches.delete(k)));
+  try {
+    const db = await openQueue();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('writes', 'readwrite');
+      tx.objectStore('writes').clear();
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // No queue yet: nothing to clear.
+  }
+}
+
 self.addEventListener('message', (event) => {
   if (event.data === 'replay-writes') event.waitUntil(replayWrites());
+  if (event.data === 'clear-caches') event.waitUntil(clearEverything());
 });
 
 self.addEventListener('fetch', (event) => {
@@ -111,6 +130,11 @@ self.addEventListener('fetch', (event) => {
 
   // API reads: network-first, cache fallback. API writes: queue when offline.
   if (url.pathname.startsWith('/api/')) {
+    // Auth endpoints are never cached and never queued: a stale 200 would leak a session.
+    if (url.pathname.startsWith('/api/auth/')) {
+      event.respondWith(fetch(request));
+      return;
+    }
     if (request.method !== 'GET') {
       // File uploads cannot be replayed from a text copy of the body.
       if ((request.headers.get('Content-Type') || '').includes('multipart/form-data')) {

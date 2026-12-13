@@ -271,6 +271,22 @@ export const ZH: Record<string, string> = {
     '以 JSON 导出你自己的卡片、进度、会话、尝试、讲座与设置。恢复只替换你自己的数据，共享词库与其他账号不受影响。',
   'Export all data (JSON)': '导出全部数据 (JSON)',
   'Import backup…': '导入备份…',
+
+  // Accounts
+  'Sign in': '登录',
+  'Create an account': '注册账号',
+  'Username': '用户名',
+  'Password': '密码',
+  'Sign out': '退出',
+  'Your progress is stored per account.': '学习进度按账号保存。',
+  'Need an account? Register': '没有账号？去注册',
+  'Already registered? Sign in': '已有账号？去登录',
+
+  // Server messages shown in toasts
+  'Built-in deck cards are read-only.': '内置词卡的卡片是只读的。',
+  'Built-in deck cards cannot be deleted.': '内置词卡的卡片不能删除。',
+  'Daily AI limit reached (20 per day). Try again tomorrow.': '今天的 AI 额度已用完（每天 20 次），明天再试。',
+  'Daily transcription limit reached (5 per day). Try again tomorrow.': '今天的转写额度已用完（每天 5 次），明天再试。',
 };
 
 interface I18nValue {

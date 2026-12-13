@@ -20,9 +20,11 @@ interface Props {
   tab: TabId;
   onTab: (tab: TabId) => void;
   children: ReactNode;
+  username?: string;
+  onLogout?: () => void;
 }
 
-export function Layout({ tab, onTab, children }: Props) {
+export function Layout({ tab, onTab, children, username, onLogout }: Props) {
   const { mode, toggle, t: tr } = useI18n();
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
@@ -80,6 +82,19 @@ export function Layout({ tab, onTab, children }: Props) {
           >
             {mode === 'bi' ? 'EN+中' : 'EN'}
           </button>
+          {username ? (
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-zinc-400" title="Signed in">
+                {username}
+              </span>
+              <button
+                onClick={onLogout}
+                className="whitespace-nowrap rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-300"
+              >
+                {tr('Sign out')}
+              </button>
+            </div>
+          ) : null}
         </div>
       </header>
       <main id="main" tabIndex={-1} className="mx-auto max-w-4xl px-4 py-8 outline-none">

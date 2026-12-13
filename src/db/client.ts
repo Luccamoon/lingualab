@@ -7,6 +7,10 @@ import type { Backup } from './backup';
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
+    // A data route answered 401: the session is gone, so the gate must show the sign-in form.
+    if (res.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('lingualab:unauthorized'));
+    }
     let message = `Request failed (${res.status})`;
     try {
       const body = (await res.json()) as { error?: string };
@@ -129,4 +133,82 @@ export function localDayHeader(): Record<string, string> {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   return { 'x-lingualab-day': `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
+}
+
+// ---- auth ----
+export interface AuthUser {
+  id: string;
+  username: string;
+}
+
+/** The signed-in user, or null when there is no live session. */
+export async function fetchMe(): Promise<AuthUser | null> {
+  const res = await fetch('/api/auth/me', { cache: 'no-store' });
+  if (res.status === 401) return null;
+  return json<AuthUser>(res);
+}
+
+/** Sign-in and registration report their own errors, so they bypass json()'s 401 event. */
+async function authPost(url: string, body: unknown): Promise<AuthUser> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try {
+      const payload = (await res.json()) as { error?: string };
+      if (payload.error) message = payload.error;
+    } catch {
+      // ignore parse errors
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as AuthUser;
+}
+
+export const loginApi = (username: string, password: string): Promise<AuthUser> =>
+  authPost('/api/auth/login', { username, password });
+
+export const registerApi = (username: string, password: string): Promise<AuthUser> =>
+  authPost('/api/auth/register', { username, password });
+
+export async function logoutApi(): Promise<void> {
+  await fetch('/api/auth/logout', { method: 'POST' });
+}
+
+/** Drop every cached response and every queued offline write (used on sign-in and sign-out). */
+export async function clearLocalData(): Promise<void> {
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch {
+    // Cache Storage unavailable: nothing to clear.
+  }
+  try {
+    await new Promise<void>((resolve) => {
+      const open = indexedDB.open('lingualab-offline', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('writes', { keyPath: 'id', autoIncrement: true });
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('writes', 'readwrite');
+        tx.objectStore('writes').clear();
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          resolve();
+        };
+      };
+      open.onerror = () => resolve();
+    });
+  } catch {
+    // No offline queue in this browser.
+  }
+  navigator.serviceWorker?.controller?.postMessage('clear-caches');
 }

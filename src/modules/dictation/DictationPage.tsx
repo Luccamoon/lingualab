@@ -68,7 +68,7 @@ function LectureList({
         </p>
       </div>
       <TranscribeForm onDone={() => window.location.reload()} />
-      {error ? <p className="text-sm text-rose-400">{error}</p> : null}
+      {error ? <p className="text-sm text-rose-400">{t(error)}</p> : null}
       {lectures.length === 0 ? (
         <EmptyState
           title={t('No lectures yet')}
@@ -284,7 +284,7 @@ function TranscribeForm({ onDone }: { onDone: () => void }) {
         </label>
       </div>
       {message ? <p className="mt-3 text-sm text-emerald-300">{message}</p> : null}
-      {error ? <p className="mt-3 text-sm text-rose-400">{error}</p> : null}
+      {error ? <p className="mt-3 text-sm text-rose-400">{t(error)}</p> : null}
       <p className="mt-2 text-xs text-zinc-600">
         {t('Needs a Whisper key in .env. YouTube also needs yt-dlp + ffmpeg installed.')}
       </p>
