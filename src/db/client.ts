@@ -5,20 +5,32 @@ import type { Attempt, Card, Session, SettingRow, WordbookEntry } from '../types
 import type { Rating } from '../lib/srs';
 import type { Backup } from './backup';
 
+/**
+ * A data or metered route answered 401: the session is gone, so the gate must show the sign-in form.
+ * Auth endpoints deliberately never call this: a wrong password must not send the form away.
+ */
+export function notifyUnauthorized(res: Response): void {
+  if (res.status === 401 && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('lingualab:unauthorized'));
+  }
+}
+
+/** Turn a failed response into an Error carrying the server's message when it has one. */
+async function errorFrom(res: Response): Promise<Error> {
+  let message = `Request failed (${res.status})`;
+  try {
+    const body = (await res.json()) as { error?: string };
+    if (body.error) message = body.error;
+  } catch {
+    // ignore parse errors
+  }
+  return new Error(message);
+}
+
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
-    // A data route answered 401: the session is gone, so the gate must show the sign-in form.
-    if (res.status === 401 && typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('lingualab:unauthorized'));
-    }
-    let message = `Request failed (${res.status})`;
-    try {
-      const body = (await res.json()) as { error?: string };
-      if (body.error) message = body.error;
-    } catch {
-      // ignore parse errors
-    }
-    throw new Error(message);
+    notifyUnauthorized(res);
+    throw await errorFrom(res);
   }
   return (await res.json()) as T;
 }
@@ -155,16 +167,7 @@ async function authPost(url: string, body: unknown): Promise<AuthUser> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const payload = (await res.json()) as { error?: string };
-      if (payload.error) message = payload.error;
-    } catch {
-      // ignore parse errors
-    }
-    throw new Error(message);
-  }
+  if (!res.ok) throw await errorFrom(res);
   return (await res.json()) as AuthUser;
 }
 
@@ -175,40 +178,65 @@ export const registerApi = (username: string, password: string): Promise<AuthUse
   authPost('/api/auth/register', { username, password });
 
 export async function logoutApi(): Promise<void> {
-  await fetch('/api/auth/logout', { method: 'POST' });
+  const res = await fetch('/api/auth/logout', { method: 'POST' });
+  if (!res.ok) throw await errorFrom(res);
 }
 
-/** Drop every cached response and every queued offline write (used on sign-in and sign-out). */
-export async function clearLocalData(): Promise<void> {
+// Must match openQueue() in public/sw.js.
+const OFFLINE_DB = 'lingualab-offline';
+const OFFLINE_STORE = 'writes';
+
+/**
+ * Drop every cached response and every queued offline write (used on sign-in and sign-out).
+ * Returns false when any step failed, so the caller can tell the user instead of looking idle.
+ */
+export async function clearLocalData(): Promise<boolean> {
+  let ok = true;
+
   try {
     if ('caches' in window) {
       const keys = await caches.keys();
       await Promise.all(keys.map((k) => caches.delete(k)));
     }
-  } catch {
-    // Cache Storage unavailable: nothing to clear.
+  } catch (err) {
+    console.warn('Could not clear the cached responses', err);
+    ok = false;
   }
+
   try {
-    await new Promise<void>((resolve) => {
-      const open = indexedDB.open('lingualab-offline', 1);
-      open.onupgradeneeded = () => open.result.createObjectStore('writes', { keyPath: 'id', autoIncrement: true });
+    const cleared = await new Promise<boolean>((resolve) => {
+      const open = indexedDB.open(OFFLINE_DB, 1);
+      open.onupgradeneeded = () => open.result.createObjectStore(OFFLINE_STORE, { keyPath: 'id', autoIncrement: true });
       open.onsuccess = () => {
         const db = open.result;
-        const tx = db.transaction('writes', 'readwrite');
-        tx.objectStore('writes').clear();
+        const tx = db.transaction(OFFLINE_STORE, 'readwrite');
+        tx.objectStore(OFFLINE_STORE).clear();
         tx.oncomplete = () => {
           db.close();
-          resolve();
+          resolve(true);
         };
         tx.onerror = () => {
           db.close();
-          resolve();
+          resolve(false);
         };
       };
-      open.onerror = () => resolve();
+      open.onerror = () => resolve(false);
     });
-  } catch {
-    // No offline queue in this browser.
+    if (!cleared) {
+      console.warn('Could not clear the queued offline writes');
+      ok = false;
+    }
+  } catch (err) {
+    console.warn('Could not clear the queued offline writes', err);
+    ok = false;
   }
-  navigator.serviceWorker?.controller?.postMessage('clear-caches');
+
+  try {
+    navigator.serviceWorker?.controller?.postMessage('clear-caches');
+  } catch (err) {
+    console.warn('Could not ask the service worker to clear its caches', err);
+    ok = false;
+  }
+
+  return ok;
 }

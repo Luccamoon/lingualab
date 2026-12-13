@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { normalizeAnnotation, termKey, termToCard, type ReadingAnnotation } from '../../lib/reading';
-import { createCard, fetchCards, localDayHeader } from '../../db/client';
+import { createCard, fetchCards, localDayHeader, notifyUnauthorized } from '../../db/client';
 import { pronounce } from '../../lib/pronounce';
 import { toast } from '../../components/Toast';
 import { EmptyState } from '../../components/EmptyState';
@@ -29,6 +29,7 @@ export function ReadingPage() {
         headers: { 'Content-Type': 'application/json', ...localDayHeader() },
         body: JSON.stringify({ action: 'reading-annotate', text }),
       });
+      notifyUnauthorized(res);
       const body = await res.json();
       if (!res.ok) throw new Error(body.error ?? 'Annotation failed.');
       setAnnotation(normalizeAnnotation(body));

@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Layout, type TabId } from './Layout';
 import { AuthGate } from './AuthGate';
-import { ToastHost } from './Toast';
+import { ToastHost, toast } from './Toast';
 import { ShortcutHelp } from './ShortcutHelp';
 import { PwaManager } from './PwaManager';
 import { DeckPicker } from '../modules/drill/DeckPicker';
@@ -24,8 +24,14 @@ export function Shell() {
   const [deck, setDeck] = useState<CardSource | null>(null);
 
   async function signOut() {
-    await logoutApi().catch(() => {});
-    await clearLocalData();
+    try {
+      await logoutApi();
+    } catch {
+      toast('Could not sign out. Check your connection and try again.');
+      return;
+    }
+    const cleared = await clearLocalData();
+    if (!cleared) toast('Signed out, but cached data could not be cleared on this device.');
     window.location.reload();
   }
 

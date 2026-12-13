@@ -2,6 +2,8 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { clearLocalData, fetchMe, type AuthUser } from '../db/client';
+import { useI18n } from '../lib/i18n';
+import { toast } from './Toast';
 import { AuthForm } from './AuthForm';
 
 interface Props {
@@ -9,6 +11,7 @@ interface Props {
 }
 
 export function AuthGate({ children }: Props) {
+  const { t } = useI18n();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);
 
@@ -38,14 +41,16 @@ export function AuthGate({ children }: Props) {
 
   async function handleAuthed(next: AuthUser) {
     // Drop anything the previous account left in the caches or the offline queue.
-    await clearLocalData();
+    // A device that cannot clear its cache must still let this user in.
+    const cleared = await clearLocalData();
+    if (!cleared) toast('Cached data from the previous account could not be cleared on this device.');
     setUser(next);
   }
 
   if (checking) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-sm text-zinc-500">
-        Checking sign-in…
+        {t('Checking sign-in…')}
       </div>
     );
   }

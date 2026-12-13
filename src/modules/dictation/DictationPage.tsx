@@ -7,7 +7,7 @@ import { StatCard } from '../../components/StatCard';
 import { Skeleton } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
 import { toast } from '../../components/Toast';
-import { renameLectureApi, deleteLectureApi, localDayHeader } from '../../db/client';
+import { renameLectureApi, deleteLectureApi, localDayHeader, notifyUnauthorized } from '../../db/client';
 import { useI18n, Bi } from '../../lib/i18n';
 import type { Lecture } from '../../types';
 
@@ -215,6 +215,7 @@ function TranscribeForm({ onDone }: { onDone: () => void }) {
         headers: { 'Content-Type': 'application/json', ...localDayHeader() },
         body: JSON.stringify({ url, title: title || undefined }),
       });
+      notifyUnauthorized(res);
       const body = await res.json();
       if (!res.ok) throw new Error(body.error ?? 'transcription failed');
       setMessage('Transcribed. Reloading…');
@@ -235,6 +236,7 @@ function TranscribeForm({ onDone }: { onDone: () => void }) {
       form.append('file', file);
       form.append('title', title || file.name);
       const res = await fetch('/api/transcribe', { method: 'POST', headers: localDayHeader(), body: form });
+      notifyUnauthorized(res);
       const body = await res.json();
       if (!res.ok) throw new Error(body.error ?? 'transcription failed');
       setMessage('Transcribed. Reloading…');

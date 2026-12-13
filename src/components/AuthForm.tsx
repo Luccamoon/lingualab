@@ -77,7 +77,7 @@ export function AuthForm({ onAuthed }: Props) {
 
         {error ? (
           <p role="alert" className="mt-3 text-xs text-rose-400">
-            {error}
+            {t(error)}
           </p>
         ) : null}
 

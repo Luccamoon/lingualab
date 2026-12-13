@@ -281,6 +281,8 @@ export const ZH: Record<string, string> = {
   'Your progress is stored per account.': '学习进度按账号保存。',
   'Need an account? Register': '没有账号？去注册',
   'Already registered? Sign in': '已有账号？去登录',
+  'Checking sign-in…': '正在检查登录状态…',
+  'Sign-in failed.': '登录失败。',
 
   // Server messages shown in toasts
   'Built-in deck cards are read-only.': '内置词卡的卡片是只读的。',

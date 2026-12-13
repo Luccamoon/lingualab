@@ -9,7 +9,7 @@ import {
   type UsefulPhrase,
 } from '../../lib/speaking';
 import { startSession, recordAttempt, endSession as closeSession } from '../../db/sessions';
-import { createCard, fetchCards, localDayHeader } from '../../db/client';
+import { createCard, fetchCards, localDayHeader, notifyUnauthorized } from '../../db/client';
 import { toast } from '../../components/Toast';
 import { StatCard } from '../../components/StatCard';
 import { useI18n, Bi } from '../../lib/i18n';
@@ -68,6 +68,7 @@ export function SpeakingPage() {
         headers: { 'Content-Type': 'application/json', ...localDayHeader() },
         body: JSON.stringify({ action: 'speaking-roleplay', persona, scenario, messages: history }),
       });
+      notifyUnauthorized(res);
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error((body as { error?: string }).error ?? `Roleplay failed (${res.status}).`);
@@ -146,6 +147,7 @@ export function SpeakingPage() {
         headers: { 'Content-Type': 'application/json', ...localDayHeader() },
         body: JSON.stringify({ action: 'speaking-extract', messages }),
       });
+      notifyUnauthorized(res);
       const body = await res.json();
       if (!res.ok) throw new Error(body.error ?? 'Phrase extraction failed.');
       setPhrases(normalizePhrases(body));

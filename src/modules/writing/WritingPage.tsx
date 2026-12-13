@@ -9,7 +9,7 @@ import {
   type CoachingResult,
 } from '../../lib/writing';
 import { startSession, recordAttempt, endSession } from '../../db/sessions';
-import { localDayHeader } from '../../db/client';
+import { localDayHeader, notifyUnauthorized } from '../../db/client';
 import { toast } from '../../components/Toast';
 import { EmptyState } from '../../components/EmptyState';
 import { useI18n, Bi } from '../../lib/i18n';
@@ -39,6 +39,7 @@ export function WritingPage() {
         headers: { 'Content-Type': 'application/json', ...localDayHeader() },
         body: JSON.stringify({ action: 'writing-coach', text: paragraph }),
       });
+      notifyUnauthorized(res);
       const body = await res.json();
       if (!res.ok) throw new Error(body.error ?? 'Coaching failed.');
       const coaching = normalizeCoaching(body);
