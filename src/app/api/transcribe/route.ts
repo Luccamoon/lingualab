@@ -1,0 +1,93 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { writeFile, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { prisma } from '@/lib/server/prisma';
+import { toLecture } from '@/lib/server/mappers';
+import { newId } from '@/lib/id';
+import { transcribeBuffer, transcribeYouTube, TranscribeError, type TranscriptSegment } from '@/lib/server/transcribe';
+
+export const runtime = 'nodejs';
+export const maxDuration = 300;
+
+const UPLOAD_DIR = path.join(process.cwd(), 'data', 'uploads');
+// Whisper rejects audio above 25 MB; fail fast instead of buffering it first.
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+
+async function persistLecture(
+  title: string,
+  segments: TranscriptSegment[],
+  audioUrl?: string,
+) {
+  const id = newId('lec-');
+  const row = await prisma.lecture.create({
+    data: {
+      id,
+      title,
+      audioUrl: audioUrl ?? null,
+      createdAt: new Date(),
+      segments: {
+        create: segments.map((s, i) => ({
+          id: newId('seg-'),
+          order: i,
+          start: s.start,
+          end: s.end,
+          text: s.text,
+        })),
+      },
+    },
+    include: { segments: true },
+  });
+  return toLecture(row);
+}
+
+function fail(err: unknown) {
+  const message = err instanceof Error ? err.message : String(err);
+  const status = err instanceof TranscribeError ? 502 : 500;
+  return NextResponse.json({ error: message }, { status });
+}
+
+export async function POST(req: NextRequest) {
+  const contentType = req.headers.get('content-type') ?? '';
+  try {
+    // YouTube URL (JSON body).
+    if (contentType.includes('application/json')) {
+      const body = (await req.json()) as { url?: string; title?: string };
+      if (!body.url) return NextResponse.json({ error: 'url required' }, { status: 400 });
+      const segments = await transcribeYouTube(body.url);
+      const lecture = await persistLecture(body.title ?? 'YouTube lecture', segments);
+      return NextResponse.json(lecture);
+    }
+
+    // Audio upload (multipart).
+    if (contentType.includes('multipart/form-data')) {
+      const declared = Number(req.headers.get('content-length') ?? 0);
+      if (declared > MAX_UPLOAD_BYTES + 1024 * 1024) {
+        return NextResponse.json({ error: 'Audio file is too large (max 25 MB).' }, { status: 413 });
+      }
+      const form = await req.formData();
+      const file = form.get('file');
+      const title = String(form.get('title') ?? 'Uploaded lecture');
+      if (!(file instanceof File)) {
+        return NextResponse.json({ error: 'audio file required' }, { status: 400 });
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        return NextResponse.json({ error: 'Audio file is too large (max 25 MB).' }, { status: 413 });
+      }
+      const buffer = Buffer.from(await file.arrayBuffer());
+      const segments = await transcribeBuffer(buffer, file.name, file.type || 'audio/mpeg');
+
+      // Keep the audio so the dictation player can replay it.
+      await mkdir(UPLOAD_DIR, { recursive: true });
+      const safeName = `${newId('audio-')}${path.extname(file.name) || '.mp3'}`;
+      await writeFile(path.join(UPLOAD_DIR, safeName), buffer);
+      const audioUrl = `/api/audio/${safeName}`;
+
+      const lecture = await persistLecture(title, segments, audioUrl);
+      return NextResponse.json(lecture);
+    }
+
+    return NextResponse.json({ error: 'send JSON {url} or multipart audio file' }, { status: 400 });
+  } catch (err) {
+    return fail(err);
+  }
+}

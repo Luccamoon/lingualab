@@ -1,0 +1,85 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Card {
+  id         String    @id
+  surface    String
+  translation String?
+  phonetic   String?
+  audioUrl   String?
+  context    String?
+  source     String
+  due        DateTime
+  interval   Int
+  ease       Float
+  reps       Int
+  lapses     Int
+  lastReview DateTime?
+  firstReview DateTime?
+
+  @@index([source])
+  @@index([due])
+}
+
+model Session {
+  id        String    @id
+  type      String
+  startedAt DateTime
+  endedAt   DateTime?
+  wpm       Int?
+  accuracy  Int?
+  seen      Int
+  correct   Int
+
+  @@index([startedAt])
+  @@index([type])
+}
+
+model Attempt {
+  id           String   @id
+  sessionId    String
+  cardId       String
+  surface      String
+  typed        String
+  correct      Boolean
+  revealed     Boolean
+  skipped      Boolean
+  charAccuracy Float
+  targetLen    Int
+  elapsedMs    Int
+  at           DateTime
+
+  @@index([sessionId])
+}
+
+model Lecture {
+  id        String    @id
+  title     String
+  audioUrl  String?
+  createdAt DateTime
+  segments  Segment[]
+}
+
+model Segment {
+  id        String  @id
+  lectureId String
+  order     Int
+  start     Float
+  end       Float
+  text      String
+  lecture   Lecture @relation(fields: [lectureId], references: [id], onDelete: Cascade)
+
+  @@index([lectureId])
+}
+
+model Setting {
+  key   String @id
+  value String
+}

@@ -1,0 +1,43 @@
+{
+  "name": "lingualab",
+  "private": true,
+  "version": "0.4.0",
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "scripts": {
+    "icons": "node scripts/gen-icons.mjs",
+    "dev": "next dev",
+    "build": "prisma generate && next build",
+    "start": "next start",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "db:push": "prisma db push",
+    "db:push:libsql": "node scripts/push-libsql.mjs",
+    "test:audio": "node scripts/make-test-audio.mjs",
+    "postinstall": "prisma generate"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.14.0",
+    "@prisma/adapter-libsql": "^6.16.0",
+    "@prisma/client": "^6.16.0",
+    "howler": "^2.2.4",
+    "next": "^14.2.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/howler": "^2.2.11",
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "autoprefixer": "^10.4.19",
+    "postcss": "^8.4.39",
+    "prisma": "^6.16.0",
+    "tailwindcss": "^3.4.6",
+    "typescript": "^5.5.3",
+    "vite": "^5.3.4",
+    "vitest": "^2.0.4"
+  }
+}
