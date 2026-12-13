@@ -2965,6 +2965,7 @@ git commit -m "test(lectures): cover per-user access control for lectures, audio
 - Modify: `src/app/api/transcribe/route.ts`
 - Modify: `src/db/client.ts`（新增 `localDayHeader`）
 - Modify: `src/modules/reading/ReadingPage.tsx`、`src/modules/speaking/SpeakingPage.tsx`、`src/modules/writing/WritingPage.tsx`、`src/modules/dictation/DictationPage.tsx`（六个调用点带日期头）
+- Modify: `tests/auth-routes.test.ts`（只补 `aiUsage` 替身：它的 Prisma mock 没有这张表，转写路由新增计费后两个归属用例会拿到 500）
 
 **Interfaces:**
 - Consumes: Task 2 的 `AiUsage` 表（复合主键 `userId_day_kind`）；Task 3 的 `authOr401`；Task 9 的转写归属
@@ -3302,7 +3303,7 @@ Expected: tsc 0 错误；vitest 18 个文件全过（11 个原有 + `auth`、`au
 - [ ] **Step 9: 提交**
 
 ~~~bash
-git add src/lib/server/quota.ts tests/quota.test.ts src/app/api/ai src/app/api/transcribe src/db/client.ts src/modules
+git add src/lib/server/quota.ts tests/quota.test.ts tests/auth-routes.test.ts src/app/api/ai src/app/api/transcribe src/db/client.ts src/modules
 git commit -m "feat(quota): daily AI and transcription allowance per user"
 ~~~
 
