@@ -54,8 +54,14 @@ export async function POST(req: NextRequest) {
   }
 
   // Charge last, immediately before the paid call: a provider error must not give
-  // the caller a free retry.
-  const quota = await consumeQuota(auth.id, 'ai', resolveDay(req.headers.get('x-lingualab-day')));
+  // the caller a free retry. A counter failure (e.g. a locked database) must still
+  // answer with JSON, since the client always parses the body.
+  let quota;
+  try {
+    quota = await consumeQuota(auth.id, 'ai', resolveDay(req.headers.get('x-lingualab-day')));
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+  }
   if (!quota.allowed) {
     return NextResponse.json(
       {

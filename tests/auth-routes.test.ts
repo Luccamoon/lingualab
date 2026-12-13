@@ -22,6 +22,10 @@ const lectureCreate = vi.fn();
 const lectureUpdate = vi.fn();
 const lectureDelete = vi.fn();
 
+// The daily AI allowance counter (AiUsage), shared by /api/ai and /api/transcribe.
+const aiUsageFindUnique = vi.fn();
+const aiUsageUpsert = vi.fn();
+
 // The upload routes read and write files: mocked so no case touches disk.
 const readFile = vi.fn();
 const writeFile = vi.fn();
@@ -48,10 +52,10 @@ vi.mock('@/lib/server/prisma', () => ({
       findMany: (...args: unknown[]) => userCardFindMany(...args),
       count: (...args: unknown[]) => userCardCount(...args),
     },
-    // Task 10: /api/transcribe charges the daily allowance before the paid call.
+    // Task 10: both metered routes charge the daily allowance before the paid call.
     aiUsage: {
-      findUnique: () => Promise.resolve(null),
-      upsert: () => Promise.resolve({}),
+      findUnique: (...args: unknown[]) => aiUsageFindUnique(...args),
+      upsert: (...args: unknown[]) => aiUsageUpsert(...args),
     },
     lecture: {
       findMany: (...args: unknown[]) => lectureFindMany(...args),
@@ -87,6 +91,16 @@ vi.mock('@/lib/server/transcribe', () => ({
   TranscribeError: class TranscribeError extends Error {},
 }));
 
+// The AI route calls a paid model: stubbed so no test reaches the network. A
+// ProviderConfigError the route can recognise is part of the fake module.
+const getProvider = vi.fn();
+const extractJson = vi.fn();
+vi.mock('@/lib/server/provider', () => ({
+  getProvider: (...args: unknown[]) => getProvider(...args),
+  extractJson: (...args: unknown[]) => extractJson(...args),
+  ProviderConfigError: class ProviderConfigError extends Error {},
+}));
+
 import * as sessionsRoute from '@/app/api/sessions/route';
 import * as sessionsEndRoute from '@/app/api/sessions/end/route';
 import * as attemptsRoute from '@/app/api/attempts/route';
@@ -94,6 +108,8 @@ import * as reviewTodayRoute from '@/app/api/review/today/route';
 import * as lecturesRoute from '@/app/api/lectures/route';
 import * as audioRoute from '@/app/api/audio/[name]/route';
 import * as transcribeRoute from '@/app/api/transcribe/route';
+import * as aiRoute from '@/app/api/ai/route';
+import { ProviderConfigError } from '@/lib/server/provider';
 
 const prismaMocks = [
   sessionFindMany,
@@ -109,6 +125,8 @@ const prismaMocks = [
   lectureCreate,
   lectureUpdate,
   lectureDelete,
+  aiUsageFindUnique,
+  aiUsageUpsert,
 ];
 
 const fsMocks = [readFile, writeFile, mkdir, unlink];
@@ -350,6 +368,9 @@ function signOut(): void {
 
 beforeEach(() => {
   for (const mock of prismaMocks) mock.mockReset();
+  // A fresh day is free, so both metered routes proceed unless a case says otherwise.
+  aiUsageFindUnique.mockResolvedValue(null);
+  aiUsageUpsert.mockResolvedValue({});
   for (const mock of fsMocks) mock.mockReset();
   authOr401.mockReset();
   installPrismaFakes();
@@ -560,5 +581,74 @@ describe('route authorization', () => {
     expect(lectureCreate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ userId: 'u1' }) }),
     );
+  });
+});
+
+// Task 10: the daily allowance rule is "validate, then configure, then charge, then
+// call the model". These cases pin that order: a 400 or a 503 must never be charged.
+describe('/api/ai daily allowance', () => {
+  const provider = { chat: vi.fn(), stream: vi.fn() };
+
+  beforeEach(() => {
+    getProvider.mockReset();
+    extractJson.mockReset();
+    extractJson.mockReturnValue({ ok: true });
+    provider.chat.mockReset();
+    provider.stream.mockReset();
+    provider.chat.mockResolvedValue('{"ok":true}');
+    getProvider.mockReturnValue(provider);
+  });
+
+  const callAI = (body: unknown) => aiRoute.POST(makeRequest('/api/ai', body));
+
+  it('rejects an unknown action with 400 without charging', async () => {
+    signIn();
+    const res = await callAI({ action: 'not-an-action', text: 'hello' });
+    expect(res.status).toBe(400);
+    expect(aiUsageUpsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects reading-annotate without text with 400 without charging', async () => {
+    signIn();
+    const res = await callAI({ action: 'reading-annotate', text: '   ' });
+    expect(res.status).toBe(400);
+    expect(aiUsageUpsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects speaking-extract without messages with 400 without charging', async () => {
+    signIn();
+    const res = await callAI({ action: 'speaking-extract', messages: [] });
+    expect(res.status).toBe(400);
+    expect(aiUsageUpsert).not.toHaveBeenCalled();
+  });
+
+  it('reports a missing provider with 503 without charging', async () => {
+    signIn();
+    getProvider.mockImplementation(() => {
+      throw new ProviderConfigError('Missing model credentials');
+    });
+    const res = await callAI({ action: 'reading-annotate', text: 'hello' });
+    expect(res.status).toBe(503);
+    expect(aiUsageUpsert).not.toHaveBeenCalled();
+  });
+
+  it('charges once and answers 200 for a well-formed request', async () => {
+    signIn();
+    const res = await callAI({ action: 'reading-annotate', text: 'hello' });
+    expect(res.status).toBe(200);
+    expect(aiUsageUpsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses with 429 and the limit in the body once the day is spent', async () => {
+    signIn();
+    aiUsageFindUnique.mockResolvedValue({ count: 20 });
+    const res = await callAI({ action: 'reading-annotate', text: 'hello' });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({
+      error: 'Daily AI limit reached (20 per day). Try again tomorrow.',
+      remaining: 0,
+      limit: 20,
+    });
+    expect(aiUsageUpsert).not.toHaveBeenCalled();
   });
 });
