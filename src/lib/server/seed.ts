@@ -59,11 +59,6 @@ async function runSeed(): Promise<void> {
   if (missing.length > 0) {
     await prisma.card.createMany({ data: missing });
   }
-  await prisma.setting.upsert({
-    where: { key: 'seeded-v1' },
-    update: {},
-    create: { key: 'seeded-v1', value: 'true' },
-  });
 }
 
 let inFlight: Promise<void> | null = null;
