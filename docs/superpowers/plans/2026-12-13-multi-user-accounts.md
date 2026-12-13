@@ -1910,6 +1910,8 @@ git commit -m "fix(backup): scope imported attempts, batch the progress restore 
 - Modify: `src/app/api/cards/grade/route.ts`
 - Modify: `src/app/api/cards/missed/route.ts`
 - Modify: `src/app/api/wordbook/import/route.ts`
+- Modify: `src/lib/server/seed.ts`（评审后追加，见 Step 11）
+- Modify: `tests/seed.test.ts`（评审后追加，见 Step 11）
 
 **Interfaces:**
 - Consumes: Task 3 的 `authOr401`；Task 2 的 `Card`/`UserCard`；`src/lib/srs.ts` 的 `freshSrs`、`schedule`、`Rating`；`src/lib/server/mappers.ts` 的 `toCard`、`CardRow`
@@ -2370,6 +2372,119 @@ Expected: vitest 16 个文件全过；`src/app/api/cards/route.ts`、`src/app/ap
 ~~~bash
 git add src/lib/server/cards.ts tests/cards-merge.test.ts src/app/api/cards src/app/api/wordbook
 git commit -m "feat(cards): per-user card visibility and progress"
+~~~
+
+---
+
+- [ ] **Step 11: 按评审裁决修订（missed 回填与种子插入路径）**
+
+> 人工裁决（Task 7 评审）：(1) `POST /api/cards/missed` 算出了 translation/phonetic/context 的回填却只写进度，用户补的释义被静默丢弃——在 `saveProgress` 旁把三个字段写回调用者自己的卡。(2) `src/lib/server/seed.ts` 仍把已删除的调度列传给 `prisma.card.createMany`，任何缺种子的安装都会让 `GET /api/cards` 返回 500——把 `seed.ts` 纳入本任务，去掉那六列并补一条回归测试。本 Step 取代 Step 7 的 existing 分支与 `seed.ts` 的 `rows()`。
+
+**11a. missed 回填持久化**
+
+`src/app/api/cards/missed/route.ts` 的 existing 分支改成：
+
+~~~ts
+  if (existing) {
+    const updated = schedule(
+      {
+        ...existing,
+        translation: existing.translation ?? entry.translation,
+        phonetic: existing.phonetic ?? entry.phonetic,
+        context: existing.context ?? entry.context,
+      },
+      'again',
+    );
+    // saveProgress writes progress only; persist the backfilled content fields on the
+    // caller's own card, otherwise the translation the user just supplied is lost.
+    // `existing` comes from `own`, which is already filtered to ownerId: auth.id.
+    await prisma.card.update({
+      where: { id: existing.id },
+      data: {
+        translation: updated.translation ?? null,
+        phonetic: updated.phonetic ?? null,
+        context: updated.context ?? null,
+      },
+    });
+    const saved = await saveProgress(auth.id, existing.id, updated);
+    const row = await prisma.card.findUniqueOrThrow({ where: { id: existing.id } });
+    return NextResponse.json(mergeCards([row], [saved])[0]);
+  }
+~~~
+
+**11b. seed.ts 只插内容列**
+
+`src/lib/server/seed.ts` 删掉 `import { freshSrs } from '../srs';`（改后不再使用，`noUnusedLocals` 会报错），`rows()` 改成：
+
+~~~ts
+function rows(entries: SeedEntry[], source: string) {
+  // Content columns only: scheduling lives in UserCard now, and passing the dropped
+  // columns to createMany throws at runtime on any install that is missing a word.
+  return entries.map((e) => ({
+    id: seedCardId(source, e.surface),
+    surface: e.surface,
+    translation: e.translation,
+    phonetic: e.phonetic,
+    context: e.context,
+    source,
+  }));
+}
+~~~
+
+**11c. 种子插入路径的回归测试**
+
+`tests/seed.test.ts` 保留原有 `seedCardId` 用例，把文件顶部的导入换成下面这段（mock 写法与 `tests/auth-session.test.ts` 一致）：
+
+~~~ts
+import { describe, expect, it, vi } from 'vitest';
+import { seedCardId } from '../src/lib/id';
+
+const findMany = vi.fn();
+const createMany = vi.fn();
+
+vi.mock('../src/lib/server/prisma', () => ({
+  prisma: {
+    card: {
+      findMany: (...args: unknown[]) => findMany(...args),
+      createMany: (...args: unknown[]) => createMany(...args),
+    },
+  },
+}));
+
+import { ensureSeeded } from '../src/lib/server/seed';
+~~~
+
+并在文件末尾追加：
+
+~~~ts
+describe('ensureSeeded', () => {
+  it('inserts content columns only, never scheduling columns', async () => {
+    findMany.mockResolvedValue([]);
+    createMany.mockResolvedValue({ count: 0 });
+    await ensureSeeded();
+    expect(createMany).toHaveBeenCalledTimes(1);
+    const arg = createMany.mock.calls[0][0] as { data: Record<string, unknown>[] };
+    expect(arg.data.length).toBeGreaterThan(0);
+    for (const row of arg.data) {
+      expect(row).not.toHaveProperty('due');
+      expect(row).not.toHaveProperty('interval');
+      expect(row).not.toHaveProperty('ease');
+      expect(row).not.toHaveProperty('reps');
+      expect(row).not.toHaveProperty('lapses');
+      expect(row).not.toHaveProperty('lastReview');
+    }
+  });
+});
+~~~
+
+**11d. 核对与提交**
+
+Run: `npx tsc --noEmit` 然后 `npx vitest run`
+Expected: vitest 16 个文件 115 个用例全过；tsc 仍是 6 处 / 3 个文件（`review/today` 3、`sessions` 1、`transcribe` 2），`src/lib/server/seed.ts`、`src/app/api/cards/missed/route.ts` 与 `tests/seed.test.ts` 都是 0 错误。
+
+~~~bash
+git add src/app/api/cards/missed/route.ts src/lib/server/seed.ts tests/seed.test.ts
+git commit -m "fix(cards): persist the missed-word backfill and seed content columns only"
 ~~~
 
 ---
