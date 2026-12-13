@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { prisma } from '@/lib/server/prisma';
+import { authOr401 } from '@/lib/server/http';
 import { toLecture } from '@/lib/server/mappers';
 import { newId } from '@/lib/id';
 import { transcribeBuffer, transcribeYouTube, TranscribeError, type TranscriptSegment } from '@/lib/server/transcribe';
@@ -14,6 +15,7 @@ const UPLOAD_DIR = path.join(process.cwd(), 'data', 'uploads');
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 async function persistLecture(
+  userId: string,
   title: string,
   segments: TranscriptSegment[],
   audioUrl?: string,
@@ -22,6 +24,7 @@ async function persistLecture(
   const row = await prisma.lecture.create({
     data: {
       id,
+      userId,
       title,
       audioUrl: audioUrl ?? null,
       createdAt: new Date(),
@@ -47,6 +50,8 @@ function fail(err: unknown) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await authOr401(req);
+  if (auth instanceof NextResponse) return auth;
   const contentType = req.headers.get('content-type') ?? '';
   try {
     // YouTube URL (JSON body).
@@ -54,7 +59,7 @@ export async function POST(req: NextRequest) {
       const body = (await req.json()) as { url?: string; title?: string };
       if (!body.url) return NextResponse.json({ error: 'url required' }, { status: 400 });
       const segments = await transcribeYouTube(body.url);
-      const lecture = await persistLecture(body.title ?? 'YouTube lecture', segments);
+      const lecture = await persistLecture(auth.id, body.title ?? 'YouTube lecture', segments);
       return NextResponse.json(lecture);
     }
 
@@ -82,7 +87,7 @@ export async function POST(req: NextRequest) {
       await writeFile(path.join(UPLOAD_DIR, safeName), buffer);
       const audioUrl = `/api/audio/${safeName}`;
 
-      const lecture = await persistLecture(title, segments, audioUrl);
+      const lecture = await persistLecture(auth.id, title, segments, audioUrl);
       return NextResponse.json(lecture);
     }
 
