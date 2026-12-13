@@ -4354,11 +4354,13 @@ Expected: tsc 0 错误；vitest 19 个文件全过（Task 11 Step 11d 新增 `cl
 1. 先给 `scripts/migrate-multiuser.mjs` 的 `prisma.$transaction(async (tx) => { … })` 加上 `{ timeout: 60000, maxWait: 30000 }`——正式库有 1227 张卡与 25 个会话，默认 5 秒事务超时会在正式库上失败。改完在 worktree 里跑一次 `--verify` 确认脚本仍可用。
 2. 把 `feat/multi-user-accounts` 合并进 `main`（主目录现在还停在基线 `fe118b1`，直接 `npm run build` 跑的是旧代码）。合并前确认 worktree 工作树干净、`npx tsc --noEmit` 0 错误、vitest 19 个文件全过。
 3. 在主目录按 Task 2 的步骤在正式库上跑迁移（`--snapshot` → `--apply` → `--verify`），不要跳过；正式库 `prisma/dev.db` 只在这一步被改一次。
-4. 主目录 `npm run build`，然后 `pm2 restart lingualab`。
-5. 打开 `http://localhost:3000/`，**立刻注册自己的账号**——第一个注册的人会继承全部历史数据。
-6. 确认 Dashboard 的会话数、复习队列与迁移前一致，词库仍是 1227 张卡。
-7. 确认无误后再对外暴露（内网穿透或部署）。
-8. 忘记密码只能跑 `node scripts/reset-password.mjs <用户名> <新密码>`。
+4. 先确认对外入口（内网穿透 / 端口转发 / 反代）此刻是**关闭**的，再继续下一步——第 6 步之前不能让任何外人注册。人工裁决（最终评审 I4）：认领不可逆、没有补救脚本，所以先注册自己的账号、再开放端口。
+5. 主目录 `npm run build`，然后 `pm2 restart lingualab`。
+6. 立刻在 `http://localhost:3000/` **注册自己的账号**——第一个注册的人会继承全部历史数据。
+7. 确认 Dashboard 的会话数、复习队列与迁移前一致，词库仍是 1227 张卡。
+8. 对外暴露前设置限流环境变量：若入口会覆盖 `x-forwarded-for`，在 pm2 环境里设 `TRUST_PROXY=1` 并 `pm2 restart lingualab` 确认生效（Task 13 Step 1 已加全局兜底桶，不设也不会完全不限流，但按地址限流更准）。人工裁决（最终评审 C1）。
+9. 确认无误后再对外暴露（内网穿透或部署）。
+10. 忘记密码只能跑 `node scripts/reset-password.mjs <用户名> <新密码>`。
 
 推送到 GitHub（`Luccamoon/lingualab`，公开）不在本步骤里：需要先由人工执行 `gh auth login`，再单独确认。
 
@@ -4388,6 +4390,88 @@ Expected: tsc 0 错误；vitest 19 个文件全过；build 退出码 0。如果�
 ~~~bash
 git add src/lib/i18n.tsx src/components/Shell.tsx
 git commit -m "fix(ui): translate the sign-out toasts and let the clear-failure notice paint"
+~~~
+
+---
+
+### Task 13: 最终评审修复轮（人工裁决后追加）
+
+最终整分支评审（`fe118b1..cf72b4e`）的结论是「With fixes」：1 条 Critical、7 条 Important、12 条 Minor。人工裁决：
+
+- **C1**（默认配置下注册与登录实际不限流）：加全局兜底桶，并把 `TRUST_PROXY` 写进上线前清单。
+- **I3**（额度窗口最多可花三天额度）：维持已裁决的 ±1 天窗口，**不改代码**，只在设计文档里写明。
+- **I4**（首次认领不可逆）：**不改代码**，改为先注册自己的账号再开放端口（已写进 Task 12 Step 6）。
+- 本轮修 **C1 + 全部 7 条 Important**（I3、I4 按上面两条裁决处理）。
+
+本任务只改下面列出的文件，不做任何范围外改动；不跑 pm2，不碰 `prisma/dev.db`，不推送。
+
+**Files**
+
+- Modify: `src/lib/server/ratelimit.ts`、`src/app/api/auth/register/route.ts`、`src/app/api/auth/login/route.ts`（C1、I2）
+- Modify: `tests/ratelimit.test.ts`、`tests/auth-routes.test.ts`（C1、I2 的用例）
+- Modify: `src/app/api/backup/route.ts`、`tests/backup.test.ts`（I5）
+- Modify: `src/app/api/transcribe/route.ts`（I6）
+- Modify: `scripts/verify-isolation.mjs`（I7）
+- Modify: `scripts/migrate-multiuser.mjs`（I8）
+
+- [ ] **Step 1: 认证端点不再有「完全不限流」的默认配置（C1）**
+
+现状：`clientIp()` 在 `TRUST_PROXY` 未开且 `req.ip` 缺失时返回 `UNKNOWN_IP`；注册路由对 `UNKNOWN_IP` 直接跳过地址桶（`src/app/api/auth/register/route.ts:18`），登录路由同样跳过（`src/app/api/auth/login/route.ts:31`），只剩用户名桶，换个用户名就绕过。Next 14.2 不填 `req.ip`，所以默认部署就是不限流：无限免费账号，每个账号每天 20 次 AI + 5 次转写的付费额度，每次尝试还要跑一次 scrypt。
+
+改法：地址拿不到时改用**全局兜底桶**，阈值放宽到不影响正常使用：
+
+- 注册：`allow('register:global', 20, 60 * 60 * 1000)`，超限返回 429，文案与地址桶一致。
+- 登录：`allow('login:global', 200, 15 * 60 * 1000)`，与地址桶、用户名桶一起判断，任一超限返回 429。
+- 兜底桶只在 `ip === UNKNOWN_IP` 时参与；地址已知时行为不变。
+
+把 `register/route.ts:15-16` 与 `login/route.ts:26-29` 那两段「跳过地址桶」的注释改成说明兜底桶与代价：单个攻击者仍可打满全局桶，这是接受的成本，替代方案是完全不限流。**不要**改 `clientIp()` 的信任逻辑——`TRUST_PROXY` 关闭时仍然忽略 `x-forwarded-for`。
+
+- [ ] **Step 2: 限流桶不再无限增长（I2）**
+
+`src/lib/server/ratelimit.ts` 的 `buckets` Map 只增不减，键由攻击者控制（`login:user:<任意字符串>`）。导出 `pruneExpired(now: number = Date.now()): number`，清掉所有 `resetAt <= now` 的桶并返回清掉的条数；`allow()` 在写入新桶之前调用它。不要加定时器。
+
+- [ ] **Step 3: 备份导入有上限且批量写入（I5）**
+
+`POST /api/backup` 现在在默认 5 秒事务里跑五段逐行 `create`（`src/app/api/backup/route.ts:84-179`），结构合法但很大的请求体会以不透明的 500 失败。
+
+- `cards`、`sessions`、`attempts`、`settings` 四段改成 `createMany`；`attempts` 先按现有规则过滤掉不属于本次导入会话的行再批量写，`settings` 仍用 `newId('set-')`。
+- `lectures` 因为要嵌套写 segments，保持逐条 `create`，但每条的 `segments.create` 改成 `createMany`。
+- 事务加 `{ timeout: 60000, maxWait: 30000 }`。
+- 进入事务之前加规模上限：`cards > 5000`、`sessions > 5000`、`attempts > 50000`、`lectures > 500`、`settings > 500` 任一成立就返回 400 `{ error: 'Backup is too large to import.' }`。
+- 语义不变：仍然只清当前用户自己的行，共享词库与其他用户不受影响，重复主键仍然整体回滚。
+- `tests/backup.test.ts` 补两个用例：超限返回 400；多行导入成功。
+
+- [ ] **Step 4: 转写上传先限流再读进内存（I6）**
+
+`src/app/api/transcribe/route.ts:85-100` 只有 `content-length` 存在时才做 25 MB 快速拒绝；chunked 请求会一路走到 `req.formData()` 把整个请求体读进内存。
+
+保留 content-length 快速拒绝；`content-length` 缺失或为 0 时，用 `req.body` 的 `ReadableStream` 逐块读取并累计字节数，超过 `MAX_UPLOAD_BYTES + 1024 * 1024` 立即返回 413 并停止读取；读完后用 `new Response(buffer, { headers: { 'content-type': contentType } }).formData()` 解析出 `file` 与 `title`，其余流程不变。不要改额度计费点（仍在文件大小校验之后）与文件名生成逻辑。
+
+- [ ] **Step 5: 备份导入的隔离也要有断言（I7）**
+
+`scripts/verify-isolation.mjs` 只断言了导出隔离，导入隔离此前只用临时脚本验过一次。
+
+- 在现有备份断言之后，让 bob 用一个**包含 alice 的 cardId、sessionId、lectureId** 的 v2 备份体调用 `POST /api/backup`，断言返回 200。
+- 随后用 prisma 直接核对：alice 的自建卡、会话、讲座、设置行数与导入前完全一致，且 bob 名下没有 alice 的 id 行。
+- 至少新增 2 条断言（脚本总断言数从 23 变为 ≥25），不要改其他断言。
+
+- [ ] **Step 6: 迁移脚本能跑正式库，且核对到字段（I8）**
+
+- `scripts/migrate-multiuser.mjs` 的 `prisma.$transaction(async (tx) => { … })` 加 `{ timeout: 120000, maxWait: 30000 }`——正式库有 1227 张卡与 25 个会话，默认 5 秒会失败。
+- `--verify` 从「只打印条数」升级为「条数 + 关键字段核对」：逐表比较快照与数据库（卡片数、`UserCard` 数、会话/答题/讲座/设置条数，以及每张卡的 surface 与进度 reps/interval），不一致时打印差异并以非零退出码结束。
+- 不要在副本以外的库上跑 `--apply`。
+
+- [ ] **Step 7: 全量回归与副本复验**
+
+Run: `npx tsc --noEmit`、`npx vitest run`、`npm run build`
+
+Expected: tsc 0 错误；vitest 全过（文件数与用例数只增不减）；build 退出码 0。再按 Task 12 Step 2/3 在副本上重跑 `scripts/verify-isolation.mjs`（断言数已增加），全部 PASS、退出码 0；`prisma/dev.db` 的 SHA-256 不变。
+
+- [ ] **Step 8: 提交**
+
+~~~bash
+git add src/lib/server/ratelimit.ts src/app/api/auth/register/route.ts src/app/api/auth/login/route.ts tests/ratelimit.test.ts tests/auth-routes.test.ts src/app/api/backup/route.ts tests/backup.test.ts src/app/api/transcribe/route.ts scripts/verify-isolation.mjs scripts/migrate-multiuser.mjs
+git commit -m "fix: meter unknown-address auth, bound imports and uploads, harden the migration"
 ~~~
 
 ---
