@@ -2776,6 +2776,7 @@ git commit -m "fix(sessions): scope an empty sessionId to the caller and add rou
 - Modify: `src/app/api/lectures/route.ts`
 - Modify: `src/app/api/audio/[name]/route.ts`
 - Modify: `src/app/api/transcribe/route.ts`（只加归属，额度在 Task 10）
+- Test: `tests/auth-routes.test.ts`（评审后追加，见 Step 6）
 
 **Interfaces:**
 - Consumes: Task 3 的 `authOr401`
@@ -2932,6 +2933,28 @@ git add src/app/api/lectures src/app/api/audio src/app/api/transcribe
 git commit -m "feat(lectures): scope lectures and audio to the user"
 ~~~
 
+
+- [ ] **Step 6: 按评审裁决补访问控制测试**
+
+> 人工裁决（Task 9 评审）：讲座、音频、转写三个路由的访问控制没有任何提交的测试——删掉 `src/app/api/audio/[name]/route.ts` 里的 `userId: auth.id` 过滤（本次最关键的泄露点）后 vitest 依然全绿。往 Task 8 建好的 `tests/auth-routes.test.ts` 里补三组用例，写法与该文件现有用例一致（mock `@/lib/server/prisma` 与 `@/lib/server/http`，不碰数据库）。
+
+至少覆盖：
+
+1. **音频**：`GET /api/audio/<别人的文件名>` 返回 404 且不读文件；路径穿越形式（`..`、`../prisma/dev.db`、`sub/dir.mp3`）返回 400 且不读文件；调用者自己的文件能通过归属查询并进入读取（`node:fs/promises` 的 `readFile` 也要 mock，测试不碰磁盘）。
+2. **讲座**：`GET /api/lectures` 的查询条件带 `userId: <调用者>`；按 id 读取、改名、删除别人的讲座都返回 404 且不写库；调用者自己的讲座可读、可改名、可删。
+3. **转写**：`persistLecture` 的两条调用路径（JSON 与上传）创建的讲座都带 `userId: <调用者>`。
+
+每条断言都必须能在删掉对应的归属过滤后失败——提交前逐条做临时实验（改坏一处、跑测试、确认变红、改回），并在报告里写下实验结果。
+
+Run: `npx tsc --noEmit` 然后 `npx vitest run`
+Expected: tsc 0 错误（Task 9 结束起必须为 0）；vitest 17 个文件全过，用例数增加。
+
+~~~bash
+git add tests/auth-routes.test.ts
+git commit -m "test(lectures): cover per-user access control for lectures, audio and transcribe"
+~~~
+
+---
 
 ### Task 10: AI 与转写每日额度
 
