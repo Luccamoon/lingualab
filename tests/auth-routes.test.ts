@@ -15,6 +15,23 @@ const attemptCreate = vi.fn();
 const userCardFindMany = vi.fn();
 const userCardCount = vi.fn();
 
+// Lectures and the audio files they reference.
+const lectureFindMany = vi.fn();
+const lectureFindFirst = vi.fn();
+const lectureCreate = vi.fn();
+const lectureUpdate = vi.fn();
+const lectureDelete = vi.fn();
+
+// The upload routes read and write files: mocked so no case touches disk.
+const readFile = vi.fn();
+const writeFile = vi.fn();
+const mkdir = vi.fn();
+const unlink = vi.fn();
+
+// The transcription service would call Whisper / yt-dlp: stubbed out.
+const transcribeBuffer = vi.fn();
+const transcribeYouTube = vi.fn();
+
 vi.mock('@/lib/server/prisma', () => ({
   prisma: {
     session: {
@@ -31,6 +48,13 @@ vi.mock('@/lib/server/prisma', () => ({
       findMany: (...args: unknown[]) => userCardFindMany(...args),
       count: (...args: unknown[]) => userCardCount(...args),
     },
+    lecture: {
+      findMany: (...args: unknown[]) => lectureFindMany(...args),
+      findFirst: (...args: unknown[]) => lectureFindFirst(...args),
+      create: (...args: unknown[]) => lectureCreate(...args),
+      update: (...args: unknown[]) => lectureUpdate(...args),
+      delete: (...args: unknown[]) => lectureDelete(...args),
+    },
   },
 }));
 
@@ -39,10 +63,32 @@ vi.mock('@/lib/server/http', () => ({
   authOr401: (...args: unknown[]) => authOr401(...args),
 }));
 
+// The upload routes read and write files: mocked so no case touches disk.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readFile: (...args: unknown[]) => readFile(...args),
+    writeFile: (...args: unknown[]) => writeFile(...args),
+    mkdir: (...args: unknown[]) => mkdir(...args),
+    unlink: (...args: unknown[]) => unlink(...args),
+  };
+});
+
+// The transcription service would call Whisper / yt-dlp: stubbed out.
+vi.mock('@/lib/server/transcribe', () => ({
+  transcribeBuffer: (...args: unknown[]) => transcribeBuffer(...args),
+  transcribeYouTube: (...args: unknown[]) => transcribeYouTube(...args),
+  TranscribeError: class TranscribeError extends Error {},
+}));
+
 import * as sessionsRoute from '@/app/api/sessions/route';
 import * as sessionsEndRoute from '@/app/api/sessions/end/route';
 import * as attemptsRoute from '@/app/api/attempts/route';
 import * as reviewTodayRoute from '@/app/api/review/today/route';
+import * as lecturesRoute from '@/app/api/lectures/route';
+import * as audioRoute from '@/app/api/audio/[name]/route';
+import * as transcribeRoute from '@/app/api/transcribe/route';
 
 const prismaMocks = [
   sessionFindMany,
@@ -53,12 +99,20 @@ const prismaMocks = [
   attemptCreate,
   userCardFindMany,
   userCardCount,
+  lectureFindMany,
+  lectureFindFirst,
+  lectureCreate,
+  lectureUpdate,
+  lectureDelete,
 ];
+
+const fsMocks = [readFile, writeFile, mkdir, unlink];
 
 interface WhereClause {
   id?: string;
   userId?: string;
   type?: string;
+  audioUrl?: string;
   sessionId?: string | { in: string[] };
   cardId?: { in: string[] };
   at?: { gte: Date };
@@ -68,7 +122,25 @@ interface WhereClause {
 interface QueryArgs {
   where?: WhereClause;
   select?: Record<string, boolean>;
+  include?: { segments?: boolean };
   data?: Record<string, unknown>;
+}
+
+interface FakeSegment {
+  id: string;
+  order: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
+interface FakeLecture {
+  id: string;
+  userId: string;
+  title: string;
+  audioUrl: string | null;
+  createdAt: Date;
+  segments: FakeSegment[];
 }
 
 // u1 owns s-own; u2 owns s-other. a-orphan has an empty sessionId, which is
@@ -89,6 +161,27 @@ const USER_CARDS = [
   { userId: 'u1', cardId: 'c2', firstReview: new Date('2026-01-02T00:00:00.000Z') },
   { userId: 'u2', cardId: 'c1', firstReview: new Date('2026-01-02T00:00:00.000Z') },
   { userId: 'u2', cardId: 'c3', firstReview: new Date('2026-01-02T00:00:00.000Z') },
+];
+
+// u1 owns lec-own; u2 owns lec-other. Each lecture points at one uploaded audio
+// file, so the audio route can be checked for cross-user access.
+const LECTURES: FakeLecture[] = [
+  {
+    id: 'lec-own',
+    userId: 'u1',
+    title: 'My lecture',
+    audioUrl: '/api/audio/my-audio.mp3',
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    segments: [{ id: 'seg-own', order: 0, start: 0, end: 1, text: 'hello' }],
+  },
+  {
+    id: 'lec-other',
+    userId: 'u2',
+    title: 'Their lecture',
+    audioUrl: '/api/audio/their-audio.mp3',
+    createdAt: new Date('2026-01-02T00:00:00.000Z'),
+    segments: [{ id: 'seg-other', order: 0, start: 0, end: 1, text: 'world' }],
+  },
 ];
 
 const newSession = {
@@ -120,6 +213,13 @@ function matchesSession(row: { id: string; userId: string; type: string }, where
   return true;
 }
 
+function matchesLecture(row: FakeLecture, where: WhereClause): boolean {
+  if (where.id !== undefined && row.id !== where.id) return false;
+  if (where.userId !== undefined && row.userId !== where.userId) return false;
+  if (where.audioUrl !== undefined && row.audioUrl !== where.audioUrl) return false;
+  return true;
+}
+
 function project(row: object, select?: Record<string, boolean>): Record<string, unknown> {
   const source = row as unknown as Record<string, unknown>;
   if (!select) return source;
@@ -128,6 +228,13 @@ function project(row: object, select?: Record<string, boolean>): Record<string, 
     if (select[key]) out[key] = source[key];
   }
   return out;
+}
+
+/** Applies `select` and `include` the way Prisma would. */
+function lectureProjection(row: FakeLecture, args: QueryArgs): Record<string, unknown> {
+  if (args.select) return project(row, args.select);
+  const segments = args.include?.segments ? row.segments.map((s) => ({ ...s })) : [];
+  return { ...row, segments };
 }
 
 function installPrismaFakes(): void {
@@ -184,14 +291,48 @@ function installPrismaFakes(): void {
     if (since) rows = rows.filter((row) => row.firstReview >= since);
     return rows.length;
   });
+  lectureFindMany.mockImplementation(async (args: QueryArgs = {}) => {
+    const where = args.where ?? {};
+    return LECTURES.filter((row) => matchesLecture(row, where)).map((row) => lectureProjection(row, args));
+  });
+  lectureFindFirst.mockImplementation(async (args: QueryArgs = {}) => {
+    const where = args.where ?? {};
+    const row = LECTURES.find((candidate) => matchesLecture(candidate, where));
+    return row ? lectureProjection(row, args) : null;
+  });
+  lectureCreate.mockImplementation(async (args: QueryArgs = {}) => {
+    const data = args.data ?? {};
+    const created = (data.segments as { create?: FakeSegment[] } | undefined)?.create ?? [];
+    return {
+      id: data.id,
+      userId: data.userId,
+      title: data.title,
+      audioUrl: data.audioUrl ?? null,
+      createdAt: data.createdAt,
+      segments: created.map((s) => ({ ...s })),
+    };
+  });
+  lectureUpdate.mockImplementation(async (args: QueryArgs = {}) => {
+    const base = LECTURES.find((row) => row.id === args.where?.id) ?? LECTURES[0];
+    return { ...base, ...(args.data ?? {}), segments: base.segments.map((s) => ({ ...s })) };
+  });
+  lectureDelete.mockImplementation(async (args: QueryArgs = {}) => {
+    const base = LECTURES.find((row) => row.id === args.where?.id) ?? LECTURES[0];
+    return { ...base, segments: base.segments.map((s) => ({ ...s })) };
+  });
 }
 
-function makeRequest(url: string, body?: unknown): NextRequest {
+function makeRequest(url: string, body?: unknown, method = body === undefined ? 'GET' : 'POST'): NextRequest {
   return new NextRequest(new URL(url, 'http://localhost'), {
-    method: body === undefined ? 'GET' : 'POST',
+    method,
     headers: { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+}
+
+/** A multipart request, for the audio upload path. */
+function makeUploadRequest(url: string, form: FormData): NextRequest {
+  return new NextRequest(new URL(url, 'http://localhost'), { method: 'POST', body: form });
 }
 
 function signIn(): void {
@@ -204,12 +345,19 @@ function signOut(): void {
 
 beforeEach(() => {
   for (const mock of prismaMocks) mock.mockReset();
+  for (const mock of fsMocks) mock.mockReset();
   authOr401.mockReset();
   installPrismaFakes();
+  readFile.mockResolvedValue(Buffer.from('AUDIO-BYTES'));
+  writeFile.mockResolvedValue(undefined);
+  mkdir.mockResolvedValue(undefined);
+  unlink.mockResolvedValue(undefined);
+  transcribeBuffer.mockResolvedValue([{ start: 0, end: 1, text: 'hello' }]);
+  transcribeYouTube.mockResolvedValue([{ start: 0, end: 1, text: 'hello' }]);
 });
 
 describe('route authorization', () => {
-  it('returns 401 from all six entry points and calls no prisma method', async () => {
+  it('returns 401 from all nine entry points and calls no prisma method', async () => {
     signOut();
     const entryPoints: (() => Promise<Response>)[] = [
       () => sessionsRoute.GET(makeRequest('/api/sessions')),
@@ -218,13 +366,17 @@ describe('route authorization', () => {
       () => attemptsRoute.GET(makeRequest('/api/attempts')),
       () => attemptsRoute.POST(makeRequest('/api/attempts', newAttempt)),
       () => reviewTodayRoute.GET(makeRequest('/api/review/today')),
+      () => lecturesRoute.GET(makeRequest('/api/lectures')),
+      () => audioRoute.GET(makeRequest('/api/audio/my-audio.mp3'), { params: { name: 'my-audio.mp3' } }),
+      () => transcribeRoute.POST(makeRequest('/api/transcribe', { url: 'https://www.youtube.com/watch?v=abc' })),
     ];
     for (const call of entryPoints) {
       const res = await call();
       expect(res.status).toBe(401);
     }
-    expect(authOr401).toHaveBeenCalledTimes(6);
+    expect(authOr401).toHaveBeenCalledTimes(9);
     expect(prismaMocks.flatMap((mock) => mock.mock.calls)).toHaveLength(0);
+    expect(fsMocks.flatMap((mock) => mock.mock.calls)).toHaveLength(0);
   });
 
   it('stamps the caller as the owner of a new session', async () => {
@@ -296,5 +448,112 @@ describe('route authorization', () => {
       expect.objectContaining({ where: expect.objectContaining({ userId: 'u1' }) }),
     );
     expect(await res.json()).toEqual({ reviewedToday: 1, newToday: 1 });
+  });
+
+  it('serves the caller own audio file through the ownership query', async () => {
+    signIn();
+    const res = await audioRoute.GET(makeRequest('/api/audio/my-audio.mp3'), {
+      params: { name: 'my-audio.mp3' },
+    });
+    expect(res.status).toBe(200);
+    expect(lectureFindFirst).toHaveBeenCalledWith({
+      where: { userId: 'u1', audioUrl: '/api/audio/my-audio.mp3' },
+      select: { id: true },
+    });
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(res.headers.get('content-type')).toBe('audio/mpeg');
+  });
+
+  it('refuses another user audio file and reads no file', async () => {
+    signIn();
+    const res = await audioRoute.GET(makeRequest('/api/audio/their-audio.mp3'), {
+      params: { name: 'their-audio.mp3' },
+    });
+    expect(res.status).toBe(404);
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('refuses path-traversal file names and reads no file', async () => {
+    signIn();
+    for (const name of ['..', '../prisma/dev.db', 'sub/dir.mp3']) {
+      const res = await audioRoute.GET(makeRequest('/api/audio/x'), { params: { name } });
+      expect(res.status, name).toBe(400);
+    }
+    expect(lectureFindFirst).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('lists only the caller own lectures', async () => {
+    signIn();
+    const res = await lecturesRoute.GET(makeRequest('/api/lectures'));
+    expect(res.status).toBe(200);
+    expect(lectureFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ userId: 'u1' }) }),
+    );
+    const body = (await res.json()) as { id: string }[];
+    expect(body.map((row) => row.id)).toEqual(['lec-own']);
+  });
+
+  it('refuses to read, rename or delete another user lecture and writes nothing', async () => {
+    signIn();
+    const read = await lecturesRoute.GET(makeRequest('/api/lectures?id=lec-other'));
+    expect(read.status).toBe(404);
+
+    const rename = await lecturesRoute.PUT(
+      makeRequest('/api/lectures', { id: 'lec-other', title: 'hijacked' }, 'PUT'),
+    );
+    expect(rename.status).toBe(404);
+    expect(lectureUpdate).not.toHaveBeenCalled();
+
+    const remove = await lecturesRoute.DELETE(
+      makeRequest('/api/lectures?id=lec-other', undefined, 'DELETE'),
+    );
+    expect(remove.status).toBe(404);
+    expect(lectureDelete).not.toHaveBeenCalled();
+    expect(unlink).not.toHaveBeenCalled();
+  });
+
+  it('lets the caller read, rename and delete their own lecture', async () => {
+    signIn();
+    const read = await lecturesRoute.GET(makeRequest('/api/lectures?id=lec-own'));
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({ id: 'lec-own', title: 'My lecture' });
+
+    const rename = await lecturesRoute.PUT(
+      makeRequest('/api/lectures', { id: 'lec-own', title: 'Renamed' }, 'PUT'),
+    );
+    expect(rename.status).toBe(200);
+    expect(lectureUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'lec-own' }, data: { title: 'Renamed' } }),
+    );
+
+    const remove = await lecturesRoute.DELETE(
+      makeRequest('/api/lectures?id=lec-own', undefined, 'DELETE'),
+    );
+    expect(remove.status).toBe(200);
+    expect(lectureDelete).toHaveBeenCalledWith({ where: { id: 'lec-own' } });
+    expect(unlink).toHaveBeenCalledTimes(1);
+  });
+
+  it('stamps the caller as the owner of a transcribed lecture', async () => {
+    signIn();
+    const res = await transcribeRoute.POST(
+      makeRequest('/api/transcribe', { url: 'https://www.youtube.com/watch?v=abc' }),
+    );
+    expect(res.status).toBe(200);
+    expect(lectureCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ userId: 'u1' }) }),
+    );
+  });
+
+  it('stamps the caller as the owner of an uploaded lecture', async () => {
+    signIn();
+    const form = new FormData();
+    form.append('file', new File([new Uint8Array([1, 2, 3])], 'lesson.mp3', { type: 'audio/mpeg' }));
+    const res = await transcribeRoute.POST(makeUploadRequest('/api/transcribe', form));
+    expect(res.status).toBe(200);
+    expect(lectureCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ userId: 'u1' }) }),
+    );
   });
 });
