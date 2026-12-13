@@ -231,12 +231,12 @@ export function hashToken(token: string): string {
 - [ ] **Step 4: 运行测试确认通过**
 
 Run: `npx vitest run tests/auth.test.ts`
-Expected: PASS，9 个用例全过
+Expected: PASS，8 个用例全过
 
 - [ ] **Step 5: 全量回归**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: tsc 0 错误；vitest 12 个文件全过（原有 84 个 + 新增 9 个）
+Expected: tsc 0 错误；vitest 12 个文件全过（原有 84 个 + 新增 8 个，共 92 个）
 
 - [ ] **Step 6: 提交**
 
