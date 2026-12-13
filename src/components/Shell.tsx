@@ -31,7 +31,12 @@ export function Shell() {
       return;
     }
     const cleared = await clearLocalData();
-    if (!cleared) toast('Signed out, but cached data could not be cleared on this device.');
+    if (!cleared) {
+      toast('Signed out, but cached data could not be cleared on this device.');
+      // toast() only reaches its listeners; an immediate reload would wipe the page before React paints it.
+      setTimeout(() => window.location.reload(), 4000);
+      return;
+    }
     window.location.reload();
   }
 

@@ -283,6 +283,9 @@ export const ZH: Record<string, string> = {
   'Already registered? Sign in': '已有账号？去登录',
   'Checking sign-in…': '正在检查登录状态…',
   'Sign-in failed.': '登录失败。',
+  'Could not sign out. Check your connection and try again.': '退出失败，请检查网络后重试。',
+  'Signed out, but cached data could not be cleared on this device.': '已退出，但本设备上的缓存数据没能清掉。',
+  'Cached data from the previous account could not be cleared on this device.': '上一个账号的缓存数据没能清掉。',
 
   // Server messages shown in toasts
   'Built-in deck cards are read-only.': '内置词卡的卡片是只读的。',
