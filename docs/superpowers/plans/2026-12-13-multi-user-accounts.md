@@ -15,7 +15,8 @@
 - 不改 `README.md`，不动 Tailwind 的 `zinc-500/600` 覆盖。
 - 现有 1227 张卡的内容与进度必须完整迁移；加词只增不删。
 - 任何写数据库的验证都在数据库副本上做，测完不污染 `prisma/dev.db`。
-- `npx tsc --noEmit` 必须 0 错误；`npx vitest run` 必须全过（当前 11 个文件 84 个用例）。
+- `npx vitest run` 必须全过（Task 1 之后的基线是 12 个文件 92 个用例）。`npx tsc --noEmit` 从 Task 9 结束起必须 0 错误；Task 2–8 期间允许类型错误，但只允许出现在下面「类型错误归属」列出的文件里，每个任务必须把自己负责的文件清零，清单不得变长，也不得出现新的文件。
+- 类型错误归属（Task 2 结束时实测 26 处 / 10 个文件）：`src/lib/server/seed.ts` → Task 3；`src/app/api/settings/route.ts` → Task 5；`src/app/api/backup/route.ts` → Task 6；`src/app/api/cards/route.ts`、`src/app/api/cards/grade/route.ts`、`src/app/api/cards/missed/route.ts`、`src/app/api/wordbook/import/route.ts` → Task 7；`src/app/api/sessions/route.ts`、`src/app/api/review/today/route.ts` → Task 8；`src/app/api/transcribe/route.ts` → Task 9。
 - 服务由 pm2 托管（进程名 `lingualab`）。改动生效要 `npm run build` 后 `pm2 restart lingualab`。
 - 项目当前不是 git 仓库。Task 0 会初始化 git；如果用户拒绝，把所有 Commit 步骤当作检查点跳过。
 - 迁移期间应用不可用，必须先 `pm2 stop lingualab`。
@@ -567,7 +568,7 @@ Expected: 同步成功，`Setting` 表被删除。因为所有行在 Step 6 已�
 - [ ] **Step 9: 核对行数**
 
 Run: `node scripts/migrate-multiuser.mjs --verify`
-Expected: `cards=1227 global=1227 owned=0 progress=1227`，`sessions` 与 `attempts` 与 Step 3 记下的快照数量一致，`settings=1`（只剩 `app-settings`）。
+Expected: `cards=1227 global=1227 owned=0 progress=1227`，`sessions` 与 `attempts` 与 Step 3 记下的快照数量一致，`settings=1`（脚本按设计跳过 `seeded-v1`，其余设置行全部保留）。
 
 如果数字对不上，执行 `Copy-Item -LiteralPath 'prisma/dev.db.pre-multiuser.bak' -Destination 'prisma/dev.db' -Force` 回滚，然后排查，不要继续往下做。
 
@@ -912,7 +913,7 @@ Expected: PASS，8 个用例全过
 - [ ] **Step 9: 全量回归并核对编译错误清单**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: vitest 14 个文件全过；tsc 只剩 **2 处**已登记错误，分别在 `src/app/api/settings/route.ts` 和 `src/app/api/backup/route.ts`（它们还在用已删除的 `Setting` 模型）。如果出现第三处错误，说明本任务写错了，先修再继续。
+Expected: vitest 14 个文件全过；tsc 错误只允许出现在这些文件里：`src/app/api/settings/route.ts`、`src/app/api/backup/route.ts`、`src/app/api/cards/route.ts`、`src/app/api/cards/grade/route.ts`、`src/app/api/cards/missed/route.ts`、`src/app/api/wordbook/import/route.ts`、`src/app/api/sessions/route.ts`、`src/app/api/review/today/route.ts`、`src/app/api/transcribe/route.ts`（本任务已把 `src/lib/server/seed.ts` 清零）。清单不得变长，也不得出现新的文件；如果本任务没碰过的文件开始报错，说明本任务写错了，先修再继续。
 
 - [ ] **Step 10: 提交**
 
@@ -1097,7 +1098,7 @@ await prisma.$disconnect();
 - [ ] **Step 5: 核对编译与测试**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: vitest 全过；tsc 仍然只有 2 处已登记错误（`api/settings`、`api/backup`），清单没有变长。
+Expected: vitest 全过；tsc 错误清单与 Task 3 结束时完全相同（本任务不改任何报错文件），清单没有变长。
 
 - [ ] **Step 6: 提交**
 
@@ -1155,7 +1156,7 @@ export async function PUT(req: NextRequest) {
 - [ ] **Step 2: 核对编译与测试**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: vitest 全过；tsc 只剩 **1 处**已登记错误（`src/app/api/backup/route.ts`）。
+Expected: vitest 全过；`src/app/api/settings/route.ts` 已清零，tsc 错误只剩在 Task 3 列出的其余文件里，清单没有变长。
 
 - [ ] **Step 3: 提交**
 
@@ -1445,7 +1446,7 @@ export async function POST(req: NextRequest) {
 - [ ] **Step 4: 核对编译与测试**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: tsc **0 错误**（已登记清单清空）；vitest 全过。
+Expected: vitest 全过；`src/app/api/backup/route.ts` 已清零，tsc 错误只剩在 `src/app/api/cards/route.ts`、`src/app/api/cards/grade/route.ts`、`src/app/api/cards/missed/route.ts`、`src/app/api/wordbook/import/route.ts`、`src/app/api/sessions/route.ts`、`src/app/api/review/today/route.ts`、`src/app/api/transcribe/route.ts` 里，清单没有变长。
 
 - [ ] **Step 5: 提交**
 
@@ -1918,7 +1919,7 @@ export async function POST(req: NextRequest) {
 - [ ] **Step 9: 核对编译与测试**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: tsc 0 错误；vitest 15 个文件全过
+Expected: vitest 15 个文件全过；`src/app/api/cards/route.ts`、`src/app/api/cards/grade/route.ts`、`src/app/api/cards/missed/route.ts`、`src/app/api/wordbook/import/route.ts` 已清零，tsc 错误只剩在 `src/app/api/sessions/route.ts`、`src/app/api/review/today/route.ts`、`src/app/api/transcribe/route.ts` 里，清单没有变长。
 
 - [ ] **Step 10: 提交**
 
@@ -2135,7 +2136,7 @@ export async function GET(req: NextRequest) {
 - [ ] **Step 5: 核对编译与测试**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: tsc 0 错误；vitest 全过
+Expected: vitest 全过；`src/app/api/sessions/route.ts`、`src/app/api/attempts/route.ts`、`src/app/api/review/today/route.ts` 已清零，tsc 错误只剩在 `src/app/api/transcribe/route.ts` 里，清单没有变长。
 
 - [ ] **Step 6: 提交**
 
@@ -2299,7 +2300,7 @@ export async function GET(req: NextRequest, { params }: { params: { name: string
 - [ ] **Step 4: 核对编译与测试**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: tsc 0 错误；vitest 全过
+Expected: tsc **0 错误**（类型错误清单到此清空）；vitest 全过。
 
 - [ ] **Step 5: 提交**
 
