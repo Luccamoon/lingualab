@@ -1457,6 +1457,7 @@ git commit -m "feat(settings): per-user settings backed by UserSetting"
 - Modify: `src/db/backup.ts`
 - Modify: `src/components/BackupPanel.tsx`
 - Modify: `tests/backup.test.ts`（实现时发现的计划缺口，见 Step 6）
+- Modify: `src/lib/i18n.tsx`（评审后追加，见 Step 7）
 
 **Interfaces:**
 - Consumes: Task 3 的 `authOr401`；Task 2 的表结构
@@ -1816,6 +1817,86 @@ Expected: vitest 15 个文件 111 个用例全过；`src/app/api/backup/route.ts
 ~~~bash
 git add tests/backup.test.ts
 git commit -m "test(backup): move the backup validation test to v2"
+~~~
+
+---
+
+- [ ] **Step 7: 按评审裁决修订（跨用户写入、面板文案、批量恢复）**
+
+> 人工裁决（Task 6 评审）：(1) 导入时 attempts 的 `sessionId` 直接取自请求体，而 `Attempt` 表没有外键，构造的备份可以把答题记录写进别人的会话——只接受本次导入创建的会话，其余条目丢弃。(2) 备份面板的说明仍写着「Restoring replaces all local data」，与新的「只覆盖自己的数据」矛盾——同步改这行与它的中文对照。(3) 导入时每条进度行两次查询，1227 条约 2450 次往返，超过 Prisma 交互事务默认 5 秒超时——改成一次查出存在的 cardId 再 `createMany`。(4) 路由不补测试，隔离性留给 Task 12 的校验脚本。本 Step 的代码取代 Step 2 的 progress 循环与 attempts 循环、Step 3 的面板说明。
+
+**7a. 路由：批量进度与 attempts 归属**
+
+`src/app/api/backup/route.ts` 的 POST 里，把 Step 2 的 progress 循环换成：
+
+~~~ts
+    // One query for the cards that exist, then a single batched insert: a per-row
+    // findUnique + create would be ~2450 round trips for a 1227-row account and blow
+    // Prisma's default 5s interactive-transaction timeout.
+    const progressRows = backup.progress;
+    const existingCards = progressRows.length
+      ? await tx.card.findMany({
+          where: { id: { in: progressRows.map((p) => p.cardId) } },
+          select: { id: true },
+        })
+      : [];
+    const existingIds = new Set(existingCards.map((c) => c.id));
+    const rows = progressRows.filter((p) => existingIds.has(p.cardId));
+    if (rows.length) {
+      await tx.userCard.createMany({
+        data: rows.map((p) => ({
+          userId: auth.id,
+          cardId: p.cardId,
+          due: new Date(p.srs.due),
+          interval: p.srs.interval,
+          ease: p.srs.ease,
+          reps: p.srs.reps,
+          lapses: p.srs.lapses,
+          lastReview: p.lastReview ? new Date(p.lastReview) : null,
+          firstReview: p.firstReview ? new Date(p.firstReview) : null,
+        })),
+      });
+    }
+~~~
+
+把 Step 2 的 attempts 循环换成：
+
+~~~ts
+    // Attempts carry no foreign key to Session, so a crafted backup could otherwise
+    // write rows into another user's sessions. Only accept the sessions this import
+    // just created; anything else is dropped.
+    const importedSessionIds = new Set(backup.sessions.map((s) => s.id));
+    for (const a of backup.attempts) {
+      if (!importedSessionIds.has(a.sessionId)) continue;
+      await tx.attempt.create({
+        data: { ...a, at: new Date(a.at) },
+      });
+    }
+~~~
+
+**7b. 面板说明与中文对照**
+
+`src/components/BackupPanel.tsx` 的说明行改成：
+
+~~~tsx
+        <Bi en="Full JSON export of your own cards, progress, sessions, attempts, lectures and settings. Restoring replaces your own data only; shared decks and other accounts are untouched." />
+~~~
+
+`src/lib/i18n.tsx` 的 `ZH` 表里，把旧的 `Full JSON export of every table …` 条目换成新键（先确认旧英文串在 `src/` 里已无其他引用；若还有，保留旧条目、只加新的）：
+
+~~~ts
+  'Full JSON export of your own cards, progress, sessions, attempts, lectures and settings. Restoring replaces your own data only; shared decks and other accounts are untouched.':
+    '以 JSON 导出你自己的卡片、进度、会话、尝试、讲座与设置。恢复只替换你自己的数据，共享词库与其他账号不受影响。',
+~~~
+
+**7c. 核对与提交**
+
+Run: `npx tsc --noEmit` 然后 `npx vitest run`
+Expected: vitest 15 个文件 111 个用例全过；tsc 仍是 18 处 / 7 个文件，`src/app/api/backup/route.ts`、`src/components/BackupPanel.tsx`、`src/lib/i18n.tsx` 与 `tests/backup.test.ts` 都是 0 错误，清单没有变长。
+
+~~~bash
+git add src/app/api/backup/route.ts src/components/BackupPanel.tsx src/lib/i18n.tsx
+git commit -m "fix(backup): scope imported attempts, batch the progress restore and correct the panel copy"
 ~~~
 
 ---
