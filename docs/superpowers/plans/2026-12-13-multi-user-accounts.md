@@ -1070,10 +1070,14 @@ git commit -m "fix(auth): trust forwarded IP only behind a proxy and make the le
 - Create: `src/app/api/auth/logout/route.ts`
 - Create: `src/app/api/auth/me/route.ts`
 - Create: `scripts/reset-password.mjs`
+- Create: `src/lib/server/password-hash.mjs`（评审后追加，见 Step 7）
+- Modify: `src/lib/server/password.ts`（改为复用共享哈希模块，见 Step 7）
+- Modify: `src/lib/server/ratelimit.ts`（导出 `UNKNOWN_IP`，见 Step 7）
 
 **Interfaces:**
 - Consumes: Task 1 的哈希与校验；Task 3 的 `createSession`、`destroySession`、`requireUser`、`setSessionCookie`、`clearSessionCookie`、`authOr401`、`allow`、`clientIp`、`claimLegacyDataInTx`、`LEGACY_OWNER_ID`
 - Produces: 四个认证接口。成功时响应体是 `{ id, username }`，并写入 `lingualab_session` cookie
+- `src/lib/server/password-hash.mjs` 导出 `hashPassword`、`verifyPassword`、`MIN_PASSWORD_LEN`、`PASSWORD_SCHEME`、`SALT_BYTES`、`KEY_LEN`；`password.ts` 原样再导出前三项，调用方与测试不需要改
 
 - [ ] **Step 1: 写注册接口**
 
@@ -1087,13 +1091,16 @@ import { createSession, pruneExpiredSessions } from '@/lib/server/auth';
 import { setSessionCookie } from '@/lib/server/http';
 import { Prisma } from '@prisma/client';
 import { LEGACY_OWNER_ID, claimLegacyDataInTx } from '@/lib/server/claim';
-import { allow, clientIp } from '@/lib/server/ratelimit';
+import { UNKNOWN_IP, allow, clientIp } from '@/lib/server/ratelimit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
-  if (!allow(`register:${clientIp(req)}`, 5, 60 * 60 * 1000)) {
+  // The address bucket only applies when a real client address is available. With a
+  // shared 'unknown' key it would cap registrations for everyone at once.
+  const ip = clientIp(req);
+  if (ip !== UNKNOWN_IP && !allow(`register:${ip}`, 5, 60 * 60 * 1000)) {
     return NextResponse.json({ error: 'Too many registrations from this address.' }, { status: 429 });
   }
 
@@ -1147,7 +1154,7 @@ import { prisma } from '@/lib/server/prisma';
 import { hashPassword, normalizeUsername, verifyPassword } from '@/lib/server/password';
 import { createSession } from '@/lib/server/auth';
 import { setSessionCookie } from '@/lib/server/http';
-import { allow, clientIp } from '@/lib/server/ratelimit';
+import { UNKNOWN_IP, allow, clientIp } from '@/lib/server/ratelimit';
 
 // A well-formed hash of a password nobody can sign in with. Verifying against it
 // costs the same as verifying a real account, so a username that does not exist
@@ -1169,7 +1176,10 @@ export async function POST(req: NextRequest) {
 
   // Two buckets: one per address, one per username. A spoofed or unavailable
   // address must not hand an attacker unlimited attempts against one account.
-  const ipAllowed = allow(`login:ip:${clientIp(req)}`, 10, 15 * 60 * 1000);
+  // The address bucket is skipped when no real address is available: a shared
+  // 'unknown' key would let one client lock every account out of signing in.
+  const ip = clientIp(req);
+  const ipAllowed = ip === UNKNOWN_IP || allow(`login:ip:${ip}`, 10, 15 * 60 * 1000);
   const userAllowed = allow(`login:user:${username}`, 10, 15 * 60 * 1000);
   if (!ipAllowed || !userAllowed) {
     return NextResponse.json({ error: 'Too many sign-in attempts. Try again later.' }, { status: 429 });
@@ -1240,21 +1250,19 @@ export async function GET(req: NextRequest) {
 // scripts/reset-password.mjs
 // Usage: node scripts/reset-password.mjs <username> <new-password>
 import { PrismaClient } from '@prisma/client';
-import { randomBytes, scrypt as scryptCb } from 'node:crypto';
-import { promisify } from 'node:util';
+import { MIN_PASSWORD_LEN, hashPassword } from '../src/lib/server/password-hash.mjs';
 
-const scrypt = promisify(scryptCb);
 const prisma = new PrismaClient();
 
 const [username, password] = process.argv.slice(2);
-if (!username || !password || password.length < 8) {
-  console.error('Usage: node scripts/reset-password.mjs <username> <new-password> (8+ characters)');
+if (!username || !password || password.length < MIN_PASSWORD_LEN) {
+  console.error(
+    `Usage: node scripts/reset-password.mjs <username> <new-password> (${MIN_PASSWORD_LEN}+ characters)`,
+  );
   process.exit(1);
 }
 
-const salt = randomBytes(16);
-const key = await scrypt(password, salt, 64);
-const passwordHash = `scrypt$${salt.toString('hex')}$${key.toString('hex')}`;
+const passwordHash = await hashPassword(password);
 
 const user = await prisma.user.update({
   where: { username: username.trim().toLowerCase() },
@@ -1275,6 +1283,111 @@ Expected: vitest 全过；tsc 错误清单与 Task 3 结束时完全相同（本
 ~~~bash
 git add src/app/api/auth scripts/reset-password.mjs
 git commit -m "feat(auth): register, login, logout, me and password reset script"
+~~~
+
+---
+
+- [ ] **Step 7: 按评审裁决修订（限流退化与哈希契约重复）**
+
+> 人工裁决（Task 4 评审）：(1) `clientIp` 拿不到真实地址时返回 `'unknown'`，此时登录与注册**不启用地址桶**——共享的 `'unknown'` 键会让任一客户端把所有人锁在门外；地址已知时仍按地址限流，登录的用户名桶始终生效。代价是默认（无代理）部署下注册不设地址上限，部署在代理后面时把 `TRUST_PROXY=1` 打开即可恢复按地址限流。(2) 哈希契约从 `scripts/reset-password.mjs` 抽到 `src/lib/server/password-hash.mjs`，应用与脚本共用同一份实现。Step 1、Step 2 的限流片段与 Step 4 的脚本已按这两条裁决改写；本 Step 负责它们依赖的新文件，三处一起提交。
+
+**7a. 共享哈希模块**
+
+~~~js
+// src/lib/server/password-hash.mjs
+// Password hashing primitives shared by the app (src/lib/server/password.ts) and the
+// operator scripts (scripts/reset-password.mjs). Plain ESM and node:crypto only, so the
+// two sides cannot drift: change a parameter here and both follow.
+import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+
+const scrypt = promisify(scryptCb);
+
+export const PASSWORD_SCHEME = 'scrypt';
+export const SALT_BYTES = 16;
+export const KEY_LEN = 64;
+export const MIN_PASSWORD_LEN = 8;
+
+/** Stored format: `scrypt$<salt hex>$<key hex>`. */
+export async function hashPassword(password) {
+  const salt = randomBytes(SALT_BYTES);
+  const key = await scrypt(password, salt, KEY_LEN);
+  return `${PASSWORD_SCHEME}$${salt.toString('hex')}$${key.toString('hex')}`;
+}
+
+export async function verifyPassword(password, stored) {
+  const [scheme, saltHex, keyHex] = stored.split('$');
+  if (scheme !== PASSWORD_SCHEME || !saltHex || !keyHex) return false;
+  const key = await scrypt(password, Buffer.from(saltHex, 'hex'), KEY_LEN);
+  const expected = Buffer.from(keyHex, 'hex');
+  return key.length === expected.length && timingSafeEqual(key, expected);
+}
+~~~
+
+**7b. `password.ts` 改为复用它**
+
+`src/lib/server/password.ts` 里的哈希与校验整体换成再导出；用户名规则、令牌函数与全部现有导出保持不变，`tests/auth.test.ts` 不需要改：
+
+~~~ts
+// Password hashing, session tokens and input rules. Server-only; node:crypto only.
+// The hashing primitives live in password-hash.mjs so the app and scripts/reset-password.mjs
+// cannot drift apart.
+import { createHash, randomBytes } from 'node:crypto';
+import { MIN_PASSWORD_LEN, hashPassword, verifyPassword } from './password-hash.mjs';
+
+export { MIN_PASSWORD_LEN, hashPassword, verifyPassword };
+
+export const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
+
+export function normalizeUsername(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+/** Returns an error message, or null when the username is acceptable. */
+export function validateUsername(raw: string): string | null {
+  return USERNAME_RE.test(normalizeUsername(raw))
+    ? null
+    : 'Username must be 3-20 characters: a-z, 0-9, underscore.';
+}
+
+/** Returns an error message, or null when the password is acceptable. */
+export function validatePassword(raw: string): string | null {
+  return typeof raw === 'string' && raw.length >= MIN_PASSWORD_LEN
+    ? null
+    : `Password must be at least ${MIN_PASSWORD_LEN} characters.`;
+}
+
+/** 32 random bytes, URL-safe. Only its SHA-256 is ever stored. */
+export function newSessionToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+~~~
+
+**7c. `ratelimit.ts` 导出哨兵常量**
+
+`src/lib/server/ratelimit.ts` 新增导出，`clientIp` 的最后一行改为返回它（其余不变）：
+
+~~~ts
+/** Returned by clientIp when no real client address is available. */
+export const UNKNOWN_IP = 'unknown';
+~~~
+
+~~~ts
+  return req.ip?.trim() || UNKNOWN_IP;
+~~~
+
+**7d. 核对与提交**
+
+Run: `npx tsc --noEmit` 然后 `npx vitest run`
+Expected: vitest 15 个文件 110 个用例全过（`tests/auth.test.ts` 不改）；tsc 清单与本任务开始时完全相同（25 处 / 9 个文件），`src/lib/server/password.ts`、`src/lib/server/ratelimit.ts` 与新增的 `password-hash.mjs` 都是 0 错误。
+
+~~~bash
+git add src/app/api/auth scripts/reset-password.mjs src/lib/server/password.ts src/lib/server/password-hash.mjs src/lib/server/ratelimit.ts
+git commit -m "fix(auth): skip the address bucket without a client address and share the password hash"
 ~~~
 
 ---
