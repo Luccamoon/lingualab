@@ -17,7 +17,22 @@ export function allow(key: string, limit: number, windowMs: number, now: number 
   return true;
 }
 
-export function clientIp(req: { headers: Headers }): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  return forwarded?.split(',')[0]?.trim() || 'unknown';
+/**
+ * True only when this process is known to sit behind a proxy that overwrites
+ * x-forwarded-for (TRUST_PROXY=1). Without that the header is client-controlled,
+ * and a spoofed value would give every request a fresh bucket.
+ */
+function trustProxy(): boolean {
+  const v = process.env.TRUST_PROXY?.trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes';
+}
+
+/** The caller's address, used as a rate-limit key. */
+export function clientIp(req: { headers: Headers; ip?: string }): string {
+  if (trustProxy()) {
+    const first = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  // Direct connection: use whatever address the runtime exposes.
+  return req.ip?.trim() || 'unknown';
 }

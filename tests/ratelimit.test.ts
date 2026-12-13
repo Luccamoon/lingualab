@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { allow } from '../src/lib/server/ratelimit';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { allow, clientIp } from '../src/lib/server/ratelimit';
 
 describe('rate limiter', () => {
   it('allows up to the limit inside one window', () => {
@@ -17,5 +17,31 @@ describe('rate limiter', () => {
   it('keeps keys independent', () => {
     allow('win-c', 1, 60_000, 1_000);
     expect(allow('win-d', 1, 60_000, 1_000)).toBe(true);
+  });
+});
+
+describe('clientIp', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('ignores a spoofed x-forwarded-for when no proxy is trusted', () => {
+    vi.stubEnv('TRUST_PROXY', '');
+    const req = { headers: new Headers({ 'x-forwarded-for': '1.2.3.4' }), ip: '10.0.0.1' };
+    expect(clientIp(req)).toBe('10.0.0.1');
+  });
+
+  it('returns the first forwarded entry once a proxy is trusted', () => {
+    vi.stubEnv('TRUST_PROXY', '1');
+    const req = {
+      headers: new Headers({ 'x-forwarded-for': '1.2.3.4, 5.6.7.8' }),
+      ip: '10.0.0.1',
+    };
+    expect(clientIp(req)).toBe('1.2.3.4');
+  });
+
+  it("returns 'unknown' when no address is available", () => {
+    vi.stubEnv('TRUST_PROXY', '');
+    expect(clientIp({ headers: new Headers() })).toBe('unknown');
   });
 });
