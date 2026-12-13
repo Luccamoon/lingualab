@@ -9,7 +9,7 @@ import {
   type UsefulPhrase,
 } from '../../lib/speaking';
 import { startSession, recordAttempt, endSession as closeSession } from '../../db/sessions';
-import { createCard, fetchCards } from '../../db/client';
+import { createCard, fetchCards, localDayHeader } from '../../db/client';
 import { toast } from '../../components/Toast';
 import { StatCard } from '../../components/StatCard';
 import { useI18n, Bi } from '../../lib/i18n';
@@ -65,7 +65,7 @@ export function SpeakingPage() {
     try {
       const res = await fetch('/api/ai', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...localDayHeader() },
         body: JSON.stringify({ action: 'speaking-roleplay', persona, scenario, messages: history }),
       });
       if (!res.ok) {
@@ -143,7 +143,7 @@ export function SpeakingPage() {
     try {
       const res = await fetch('/api/ai', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...localDayHeader() },
         body: JSON.stringify({ action: 'speaking-extract', messages }),
       });
       const body = await res.json();

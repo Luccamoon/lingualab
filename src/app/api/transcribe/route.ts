@@ -3,6 +3,7 @@ import { writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { prisma } from '@/lib/server/prisma';
 import { authOr401 } from '@/lib/server/http';
+import { consumeQuota, resolveDay } from '@/lib/server/quota';
 import { toLecture } from '@/lib/server/mappers';
 import { newId } from '@/lib/id';
 import { transcribeBuffer, transcribeYouTube, TranscribeError, type TranscriptSegment } from '@/lib/server/transcribe';
@@ -43,6 +44,20 @@ async function persistLecture(
   return toLecture(row);
 }
 
+/** Charge one transcription against the daily allowance; null means "go ahead". */
+async function chargeTranscribe(req: NextRequest, userId: string): Promise<NextResponse | null> {
+  const quota = await consumeQuota(userId, 'transcribe', resolveDay(req.headers.get('x-lingualab-day')));
+  if (quota.allowed) return null;
+  return NextResponse.json(
+    {
+      error: `Daily transcription limit reached (${quota.limit} per day). Try again tomorrow.`,
+      remaining: 0,
+      limit: quota.limit,
+    },
+    { status: 429 },
+  );
+}
+
 function fail(err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
   const status = err instanceof TranscribeError ? 502 : 500;
@@ -58,6 +73,8 @@ export async function POST(req: NextRequest) {
     if (contentType.includes('application/json')) {
       const body = (await req.json()) as { url?: string; title?: string };
       if (!body.url) return NextResponse.json({ error: 'url required' }, { status: 400 });
+      const denied = await chargeTranscribe(req, auth.id);
+      if (denied) return denied;
       const segments = await transcribeYouTube(body.url);
       const lecture = await persistLecture(auth.id, body.title ?? 'YouTube lecture', segments);
       return NextResponse.json(lecture);
@@ -78,6 +95,8 @@ export async function POST(req: NextRequest) {
       if (file.size > MAX_UPLOAD_BYTES) {
         return NextResponse.json({ error: 'Audio file is too large (max 25 MB).' }, { status: 413 });
       }
+      const denied = await chargeTranscribe(req, auth.id);
+      if (denied) return denied;
       const buffer = Buffer.from(await file.arrayBuffer());
       const segments = await transcribeBuffer(buffer, file.name, file.type || 'audio/mpeg');
 

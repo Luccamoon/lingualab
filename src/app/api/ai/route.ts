@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { authOr401 } from '@/lib/server/http';
+import { consumeQuota, resolveDay } from '@/lib/server/quota';
 import { getProvider, extractJson, ProviderConfigError, type ChatMessage } from '@/lib/server/provider';
 import {
   READING_ANNOTATE_SYSTEM,
@@ -20,6 +22,9 @@ function configError(err: unknown) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await authOr401(req);
+  if (auth instanceof NextResponse) return auth;
+
   const body = (await req.json()) as {
     action: Action;
     text?: string;
@@ -28,11 +33,38 @@ export async function POST(req: NextRequest) {
     messages?: ChatMessage[];
   };
 
+  // Nothing may cost allowance until the request is known to be well-formed and
+  // the provider is configured: a 400 or a 503 must leave the counter untouched.
+  const KNOWN_ACTIONS: Action[] = ['reading-annotate', 'speaking-roleplay', 'writing-coach', 'speaking-extract'];
+  if (!KNOWN_ACTIONS.includes(body.action)) {
+    return NextResponse.json({ error: `unknown action: ${String(body.action)}` }, { status: 400 });
+  }
+  if ((body.action === 'reading-annotate' || body.action === 'writing-coach') && !body.text?.trim()) {
+    return NextResponse.json({ error: 'text required' }, { status: 400 });
+  }
+  if (body.action === 'speaking-extract' && !body.messages?.length) {
+    return NextResponse.json({ error: 'messages required' }, { status: 400 });
+  }
+
   let provider;
   try {
     provider = getProvider();
   } catch (err) {
     return configError(err);
+  }
+
+  // Charge last, immediately before the paid call: a provider error must not give
+  // the caller a free retry.
+  const quota = await consumeQuota(auth.id, 'ai', resolveDay(req.headers.get('x-lingualab-day')));
+  if (!quota.allowed) {
+    return NextResponse.json(
+      {
+        error: `Daily AI limit reached (${quota.limit} per day). Try again tomorrow.`,
+        remaining: 0,
+        limit: quota.limit,
+      },
+      { status: 429 },
+    );
   }
 
   try {

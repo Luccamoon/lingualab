@@ -123,3 +123,10 @@ export async function exportBackupApi(): Promise<Backup> {
 export async function importBackupApi(backup: Backup): Promise<void> {
   await json(await post('/api/backup', backup));
 }
+
+/** Local calendar day, sent with metered requests so the allowance resets at local midnight. */
+export function localDayHeader(): Record<string, string> {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return { 'x-lingualab-day': `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` };
+}

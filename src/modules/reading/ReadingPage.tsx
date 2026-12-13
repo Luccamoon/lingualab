@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { normalizeAnnotation, termKey, termToCard, type ReadingAnnotation } from '../../lib/reading';
-import { createCard, fetchCards } from '../../db/client';
+import { createCard, fetchCards, localDayHeader } from '../../db/client';
 import { pronounce } from '../../lib/pronounce';
 import { toast } from '../../components/Toast';
 import { EmptyState } from '../../components/EmptyState';
@@ -26,7 +26,7 @@ export function ReadingPage() {
     try {
       const res = await fetch('/api/ai', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...localDayHeader() },
         body: JSON.stringify({ action: 'reading-annotate', text }),
       });
       const body = await res.json();

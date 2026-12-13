@@ -48,6 +48,11 @@ vi.mock('@/lib/server/prisma', () => ({
       findMany: (...args: unknown[]) => userCardFindMany(...args),
       count: (...args: unknown[]) => userCardCount(...args),
     },
+    // Task 10: /api/transcribe charges the daily allowance before the paid call.
+    aiUsage: {
+      findUnique: () => Promise.resolve(null),
+      upsert: () => Promise.resolve({}),
+    },
     lecture: {
       findMany: (...args: unknown[]) => lectureFindMany(...args),
       findFirst: (...args: unknown[]) => lectureFindFirst(...args),
