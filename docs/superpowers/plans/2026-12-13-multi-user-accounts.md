@@ -3371,6 +3371,7 @@ git commit -m "fix(quota): return JSON on counter failure and pin the no-charge 
 - Modify: `src/components/Toast.tsx`（toast 渲染走 `t()`）
 - Modify: `src/modules/dictation/DictationPage.tsx`（两处 `{error}` 渲染走 `t()`）
 - Modify: `public/sw.js`
+- Test: `tests/client-auth.test.ts`（Step 11d 新增，node 级单测，不需要新依赖）
 
 **Interfaces:**
 - Consumes: Task 4 的四个认证接口（成功体 `{ id, username }`，错误体 `{ error }`）；Task 10 的 `localDayHeader`（同在 `src/db/client.ts`，互不冲突）
@@ -3920,6 +3921,125 @@ git add src/components/AuthForm.tsx src/components/AuthGate.tsx src/components/S
 git commit -m "feat(ui): sign-in gate, sign-out and per-account cache clearing"
 ~~~
 
+- [ ] **Step 11: 评审后修复（人工裁决）**
+
+评审结论：规格合规、质量 Needs fixes —— 1 条 plan-mandated Important + 11 条 Minor。人工裁决：Important 现在修，并一并修四条 Minor（401 事件覆盖六个直连 fetch、退出与清理失败不静默、新界面三处文案走 `t()`、补 node 级单测）；其余 Minor 记入 ledger，本轮不动。
+
+**11a. 抽出共享的错误提取与 401 通知（Important + Minor 2）**
+
+`src/db/client.ts` 顶部把 `json()` 拆开，并导出一个新的小函数：
+
+~~~ts
+/** A data or metered route answered 401: the session is gone, so the gate must show the sign-in form. */
+export function notifyUnauthorized(res: Response): void {
+  if (res.status === 401 && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('lingualab:unauthorized'));
+  }
+}
+
+/** Turn a failed response into an Error carrying the server's message when it has one. */
+async function errorFrom(res: Response): Promise<Error> {
+  let message = `Request failed (${res.status})`;
+  try {
+    const body = (await res.json()) as { error?: string };
+    if (body.error) message = body.error;
+  } catch {
+    // ignore parse errors
+  }
+  return new Error(message);
+}
+
+async function json<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    notifyUnauthorized(res);
+    throw await errorFrom(res);
+  }
+  return (await res.json()) as T;
+}
+~~~
+
+`authPost` 的错误分支改成一行 `if (!res.ok) throw await errorFrom(res);`——它仍然不派发 401 事件（密码输错不能把表单弹回去）。行为与现在一致，只是两处不再各写一遍。
+
+离线队列的库名与 store 名收敛成常量，并在注释里写明必须与 `public/sw.js` 的 `openQueue()` 一致：
+
+~~~ts
+// Must match openQueue() in public/sw.js.
+const OFFLINE_DB = 'lingualab-offline';
+const OFFLINE_STORE = 'writes';
+~~~
+
+`clearLocalData()` 里用这两个常量。
+
+然后让六个直连 `fetch` 的调用点也派发事件：`src/modules/reading/ReadingPage.tsx`（`annotate`）、`src/modules/speaking/SpeakingPage.tsx`（`requestReply`、`endSession`）、`src/modules/writing/WritingPage.tsx`（`coach`）、`src/modules/dictation/DictationPage.tsx`（`submitYouTube`、`submitFile`）。每个调用点在拿到 `res` 之后、解析响应体之前加一行 `notifyUnauthorized(res);`，并把 `notifyUnauthorized` 并进该文件已有的 `../../db/client` 导入行。这六个调用点仍然按原样把 `body.error` 显示给用户，错误处理不改。
+
+**11b. 退出与清理失败不再静默（Minor 5 + 7）**
+
+`logoutApi()` 现在是 `await fetch(...)`、不看 `res.ok`，所以永远不会失败——先让它在非 2xx 时抛错，否则下面的分支永远走不到：
+
+~~~ts
+export async function logoutApi(): Promise<void> {
+  const res = await fetch('/api/auth/logout', { method: 'POST' });
+  if (!res.ok) throw await errorFrom(res);
+}
+~~~
+
+`clearLocalData()` 改成 `Promise<boolean>`：缓存清理、离线队列清理、Service Worker 通知三步里任何一步失败都 `console.warn` 并返回 `false`，全部成功才返回 `true`。现在三个 `catch` 与 `open.onerror` / `tx.onerror` 都是静默 `resolve()`，要改成记录失败。
+
+`src/components/Shell.tsx` 的 `signOut()`：登出请求失败时不要清缓存也不要 `reload()`——cookie 还在的用户会带着被清空的缓存重新登回来，按钮看起来毫无反应：
+
+~~~ts
+async function signOut() {
+  try {
+    await logoutApi();
+  } catch {
+    toast('Could not sign out. Check your connection and try again.');
+    return;
+  }
+  const cleared = await clearLocalData();
+  if (!cleared) toast('Signed out, but cached data could not be cleared on this device.');
+  window.location.reload();
+}
+~~~
+
+（`Shell.tsx` 要从 `./Toast` 导入 `toast`。）
+
+`src/components/AuthGate.tsx` 的 `handleAuthed`：清缓存失败时提示但继续登录，不能因为清不掉缓存就把人挡在门外：
+
+~~~ts
+async function handleAuthed(next: AuthUser) {
+  // Drop anything the previous account left in the caches or the offline queue.
+  const cleared = await clearLocalData();
+  if (!cleared) toast('Cached data from the previous account could not be cleared on this device.');
+  setUser(next);
+}
+~~~
+
+**11c. 新界面三处文案走 `t()`（Minor 6）**
+
+- `src/components/AuthGate.tsx`：`Checking sign-in…` 改成 `{t('Checking sign-in…')}`（组件里加 `useI18n()`，并导入 `toast`）。
+- `src/components/AuthForm.tsx`：`role="alert"` 那段渲染 `{t(error)}`；`setError` 的兜底文案保持 `'Sign-in failed.'`，`t()` 会翻译它。
+- `src/lib/i18n.tsx` 的 `ZH` 表 `// Accounts` 段补两条：`'Checking sign-in…': '正在检查登录状态…'`、`'Sign-in failed.': '登录失败。'`。这一轮**不要**给服务端返回的认证错误文案（`Incorrect username or password.` 等）加 ZH——渲染已经过 `t()`，以后加键即可生效。
+
+**11d. 补 node 级单测（Minor 11）**
+
+新建 `tests/client-auth.test.ts`，不需要 jsdom / testing-library，不新增依赖：用 `vi.stubGlobal`（或直接给 `globalThis` 赋值）准备 `window`（带 `dispatchEvent` 间谍）、`CustomEvent`（Node 18 没有全局 `CustomEvent`，测试里补一个最小替身）、`fetch`、`caches`、`indexedDB`、`navigator`。断言：
+
+- `notifyUnauthorized`：401 派发一次 `lingualab:unauthorized`；403、500、200 都不派发；`window` 未定义时静默返回。
+- `json()` 路径（用 `fetchCards()` 这类已导出的调用）：401 派发事件并抛出服务端的 `error` 文案；500 不派发事件。
+- `loginApi` / `registerApi`：401 **不**派发事件，抛出服务端的 `error` 文案。
+- `fetchMe()`：401 返回 `null` 且不派发事件；200 返回用户。
+- `logoutApi()`：非 2xx 抛错（11b 的前提）。
+- `clearLocalData()`：缓存或 IDB 抛错时返回 `false` 并 `console.warn`；全部成功时返回 `true`。
+
+每条「不派发」的断言都要做「改坏—跑—变红—改回」实验（例如让 `authPost` 也调用 `notifyUnauthorized`），把输出写进报告。
+
+Expected: tsc 0 错误；vitest **19** 个文件全过（新增 `client-auth`）。提交：
+
+~~~bash
+git add src/db/client.ts src/components/Shell.tsx src/components/AuthGate.tsx src/components/AuthForm.tsx src/lib/i18n.tsx src/modules/reading/ReadingPage.tsx src/modules/speaking/SpeakingPage.tsx src/modules/writing/WritingPage.tsx src/modules/dictation/DictationPage.tsx tests/client-auth.test.ts
+git commit -m "fix(ui): share the error helper, cover 401 on metered calls, surface sign-out and clear failures"
+~~~
+
 ---
 
 
@@ -4205,7 +4325,7 @@ Expected: 23 行全部 PASS，末行 `All isolation checks passed.`，退出码 
 - [ ] **Step 5: 全量回归**
 
 Run: `npx tsc --noEmit`、`npx vitest run`、`npm run build`
-Expected: tsc 0 错误；vitest 18 个文件全过；build 退出码 0
+Expected: tsc 0 错误；vitest 19 个文件全过（Task 11 Step 11d 新增 `client-auth`）；build 退出码 0
 
 - [ ] **Step 6: 正式库收尾与上线前清单**
 
