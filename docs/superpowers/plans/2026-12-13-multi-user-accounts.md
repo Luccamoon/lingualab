@@ -598,6 +598,8 @@ git commit -m "feat(db): multi-user schema with legacy-owner migration"
 - Create: `src/lib/server/ratelimit.ts`
 - Test: `tests/auth-session.test.ts`
 - Test: `tests/ratelimit.test.ts`
+- Test: `tests/claim.test.ts`（评审后追加，见 Step 11）
+- Modify: `.env.example`（新增 `TRUST_PROXY` 说明，见 Step 11）
 - Modify: `src/lib/server/seed.ts`（删除已不存在的 `Setting` 写入）
 
 **Interfaces:**
@@ -612,7 +614,8 @@ git commit -m "feat(db): multi-user schema with legacy-owner migration"
   - `authOr401(req: NextRequest): Promise<AuthUser | NextResponse>`
   - `setSessionCookie(req, res, token, expiresAt): void`、`clearSessionCookie(res): void`
   - `allow(key, limit, windowMs, now?): boolean`、`clientIp(req): string`
-  - `claimLegacyData(userId: string): Promise<void>`、`legacyOwnerExists(): Promise<boolean>`、`LEGACY_OWNER_ID`
+  - `claimLegacyData(userId: string): Promise<void>`、`claimLegacyDataInTx(tx: Prisma.TransactionClient, userId: string): Promise<void>`（可重复调用，供注册路由在建用户事务里使用，见 Step 11）、`legacyOwnerExists(): Promise<boolean>`、`LEGACY_OWNER_ID`
+  - `clientIp(req)`：只有在 `TRUST_PROXY` 打开时才返回 `x-forwarded-for` 第一段，否则返回直连地址（见 Step 11）
 
 - [ ] **Step 1: 写失败的测试**
 
@@ -815,7 +818,7 @@ export function clearSessionCookie(res: NextResponse): void {
 }
 ~~~
 
-- [ ] **Step 5: 实现 ratelimit.ts**
+- [ ] **Step 5: 实现 ratelimit.ts**（本步骤的代码已被 Step 11 取代，以 Step 11 为准）
 
 ~~~ts
 // src/lib/server/ratelimit.ts
@@ -844,7 +847,7 @@ export function clientIp(req: { headers: Headers }): string {
 }
 ~~~
 
-- [ ] **Step 6: 实现 claim.ts**
+- [ ] **Step 6: 实现 claim.ts**（本步骤的代码已被 Step 11 取代，以 Step 11 为准）
 
 ~~~ts
 // src/lib/server/claim.ts
@@ -922,6 +925,141 @@ git add src/lib/server/auth.ts src/lib/server/http.ts src/lib/server/claim.ts sr
 git commit -m "feat(auth): sessions, route guard, rate limit and legacy claim"
 ~~~
 
+- [ ] **Step 11: 评审修复（人工裁定后追加，取代 Step 5 与 Step 6 的代码）**
+
+评审发现两处计划缺陷，人工裁定按下面修。
+
+**11a. `clientIp` 只有在配置了可信代理时才信 `x-forwarded-for`。**
+
+~~~ts
+// src/lib/server/ratelimit.ts
+// Fixed-window limiter held in memory. One process only; counters reset on restart.
+interface Bucket {
+  count: number;
+  resetAt: number;
+}
+
+const buckets = new Map<string, Bucket>();
+
+export function allow(key: string, limit: number, windowMs: number, now: number = Date.now()): boolean {
+  const bucket = buckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    buckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (bucket.count >= limit) return false;
+  bucket.count += 1;
+  return true;
+}
+
+/**
+ * True only when this process is known to sit behind a proxy that overwrites
+ * x-forwarded-for (TRUST_PROXY=1). Without that the header is client-controlled,
+ * and a spoofed value would give every request a fresh bucket.
+ */
+function trustProxy(): boolean {
+  const v = process.env.TRUST_PROXY?.trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes';
+}
+
+/** The caller's address, used as a rate-limit key. */
+export function clientIp(req: { headers: Headers; ip?: string }): string {
+  if (trustProxy()) {
+    const first = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  // Direct connection: use whatever address the runtime exposes.
+  return req.ip?.trim() || 'unknown';
+}
+~~~
+
+在 `.env.example` 里加一行：
+
+~~~bash
+# Set to 1 only when a proxy or tunnel in front of the app overwrites x-forwarded-for.
+TRUST_PROXY=
+~~~
+
+实现时必须先确认这个 Next 版本（14.2）在自托管 Node 下是否真的填充 `req.ip`；如果拿不到直连地址，就让 `clientIp` 返回 `'unknown'` 并在报告里写明——此时登录限流靠用户名维度的桶兜底（Task 4 已按此写）。
+
+`tests/ratelimit.test.ts` 增加 `clientIp` 用例（用 `vi.stubEnv` 控制 `TRUST_PROXY`）：未配置时忽略伪造的 `x-forwarded-for` 并返回 `req.ip`；配置后返回第一段；两者都拿不到时返回 `'unknown'`。
+
+**11b. `claimLegacyData` 必须可重复调用，并提供事务内版本。**
+
+~~~ts
+// src/lib/server/claim.ts
+// One-time hand-over of the pre-multi-user data to the first real account.
+import { Prisma } from '@prisma/client';
+import { prisma } from './prisma';
+
+export const LEGACY_OWNER_ID = 'legacy-owner';
+
+/** True while the placeholder owner still holds the pre-migration rows. */
+export async function legacyOwnerExists(): Promise<boolean> {
+  const row = await prisma.user.findUnique({
+    where: { id: LEGACY_OWNER_ID },
+    select: { id: true },
+  });
+  return row !== null;
+}
+
+/**
+ * Re-home every legacy row onto userId and drop the placeholder, inside the caller's
+ * transaction. Safe to call again once the placeholder is gone: it returns without
+ * throwing, so a retried or concurrent registration cannot orphan the legacy rows.
+ */
+export async function claimLegacyDataInTx(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+  const owner = await tx.user.findUnique({
+    where: { id: LEGACY_OWNER_ID },
+    select: { id: true },
+  });
+  if (!owner) return;
+
+  await tx.userCard.updateMany({ where: { userId: LEGACY_OWNER_ID }, data: { userId } });
+  await tx.card.updateMany({ where: { ownerId: LEGACY_OWNER_ID }, data: { ownerId: userId } });
+  await tx.session.updateMany({ where: { userId: LEGACY_OWNER_ID }, data: { userId } });
+  await tx.lecture.updateMany({ where: { userId: LEGACY_OWNER_ID }, data: { userId } });
+  await tx.userSetting.updateMany({ where: { userId: LEGACY_OWNER_ID }, data: { userId } });
+  await tx.aiUsage.updateMany({ where: { userId: LEGACY_OWNER_ID }, data: { userId } });
+  await tx.authSession.updateMany({ where: { userId: LEGACY_OWNER_ID }, data: { userId } });
+
+  // Every relation is ON DELETE CASCADE: rows that failed to move must block the drop.
+  const leftovers = await Promise.all([
+    tx.userCard.count({ where: { userId: LEGACY_OWNER_ID } }),
+    tx.card.count({ where: { ownerId: LEGACY_OWNER_ID } }),
+    tx.session.count({ where: { userId: LEGACY_OWNER_ID } }),
+    tx.lecture.count({ where: { userId: LEGACY_OWNER_ID } }),
+    tx.userSetting.count({ where: { userId: LEGACY_OWNER_ID } }),
+    tx.aiUsage.count({ where: { userId: LEGACY_OWNER_ID } }),
+    tx.authSession.count({ where: { userId: LEGACY_OWNER_ID } }),
+  ]);
+  if (leftovers.some((n) => n > 0)) {
+    throw new Error(
+      `Refusing to drop ${LEGACY_OWNER_ID}: rows still reference it (${leftovers.join('/')}).`,
+    );
+  }
+  await tx.user.deleteMany({ where: { id: LEGACY_OWNER_ID } });
+}
+
+/** Standalone entry point for callers that are not already inside a transaction. */
+export async function claimLegacyData(userId: string): Promise<void> {
+  await prisma.$transaction((tx) => claimLegacyDataInTx(tx, userId));
+}
+~~~
+
+新增 `tests/claim.test.ts`（mock `../src/lib/server/prisma`，与 `tests/auth-session.test.ts` 同一写法），至少覆盖三点：
+
+1. 占位用户存在时，七张表都被重新挂到新用户上，占位用户被删除。
+2. 还有残留引用时抛错，且不删除占位用户。
+3. 占位用户已经不存在时，调用直接返回、不抛错。
+
+**11c. 提交**
+
+~~~bash
+git add src/lib/server/claim.ts src/lib/server/ratelimit.ts tests/claim.test.ts tests/ratelimit.test.ts .env.example
+git commit -m "fix(auth): trust forwarded IP only behind a proxy and make the legacy claim repeatable"
+~~~
+
 ---
 
 ### Task 4: 注册、登录、登出与重置密码脚本
@@ -934,7 +1072,7 @@ git commit -m "feat(auth): sessions, route guard, rate limit and legacy claim"
 - Create: `scripts/reset-password.mjs`
 
 **Interfaces:**
-- Consumes: Task 1 的哈希与校验；Task 3 的 `createSession`、`destroySession`、`requireUser`、`setSessionCookie`、`clearSessionCookie`、`authOr401`、`allow`、`clientIp`、`claimLegacyData`、`legacyOwnerExists`、`LEGACY_OWNER_ID`
+- Consumes: Task 1 的哈希与校验；Task 3 的 `createSession`、`destroySession`、`requireUser`、`setSessionCookie`、`clearSessionCookie`、`authOr401`、`allow`、`clientIp`、`claimLegacyDataInTx`、`LEGACY_OWNER_ID`
 - Produces: 四个认证接口。成功时响应体是 `{ id, username }`，并写入 `lingualab_session` cookie
 
 - [ ] **Step 1: 写注册接口**
@@ -947,7 +1085,8 @@ import { newId } from '@/lib/id';
 import { hashPassword, normalizeUsername, validatePassword, validateUsername } from '@/lib/server/password';
 import { createSession, pruneExpiredSessions } from '@/lib/server/auth';
 import { setSessionCookie } from '@/lib/server/http';
-import { LEGACY_OWNER_ID, claimLegacyData, legacyOwnerExists } from '@/lib/server/claim';
+import { Prisma } from '@prisma/client';
+import { LEGACY_OWNER_ID, claimLegacyDataInTx } from '@/lib/server/claim';
 import { allow, clientIp } from '@/lib/server/ratelimit';
 
 export const runtime = 'nodejs';
@@ -968,14 +1107,27 @@ export async function POST(req: NextRequest) {
   const taken = await prisma.user.findUnique({ where: { username }, select: { id: true } });
   if (taken) return NextResponse.json({ error: 'That username is taken.' }, { status: 409 });
 
-  const user = await prisma.user.create({
-    data: { id: newId('user-'), username, passwordHash: await hashPassword(body.password!) },
-  });
+  const passwordHash = await hashPassword(body.password!);
 
-  // The first real account inherits everything that existed before multi-user.
-  const realUsers = await prisma.user.count({ where: { id: { not: LEGACY_OWNER_ID } } });
-  if (realUsers === 1 && (await legacyOwnerExists())) {
-    await claimLegacyData(user.id);
+  // Create the account and claim the legacy data in ONE transaction: if the claim
+  // fails, the registration rolls back too, so the next attempt still sees a single
+  // real user and retries the claim instead of orphaning the pre-migration rows.
+  let user: { id: string; username: string };
+  try {
+    user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: { id: newId('user-'), username, passwordHash },
+      });
+      // The first real account inherits everything that existed before multi-user.
+      const realUsers = await tx.user.count({ where: { id: { not: LEGACY_OWNER_ID } } });
+      if (realUsers === 1) await claimLegacyDataInTx(tx, created.id);
+      return created;
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      return NextResponse.json({ error: 'That username is taken.' }, { status: 409 });
+    }
+    return NextResponse.json({ error: 'Could not create the account. Try again.' }, { status: 500 });
   }
 
   await pruneExpiredSessions();
@@ -1001,13 +1153,17 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
-  if (!allow(`login:${clientIp(req)}`, 10, 15 * 60 * 1000)) {
-    return NextResponse.json({ error: 'Too many sign-in attempts. Try again later.' }, { status: 429 });
-  }
-
   const body = (await req.json().catch(() => ({}))) as { username?: string; password?: string };
   const username = normalizeUsername(body.username ?? '');
   const password = body.password ?? '';
+
+  // Two buckets: one per address, one per username. A spoofed or unavailable
+  // address must not hand an attacker unlimited attempts against one account.
+  const ipAllowed = allow(`login:ip:${clientIp(req)}`, 10, 15 * 60 * 1000);
+  const userAllowed = allow(`login:user:${username}`, 10, 15 * 60 * 1000);
+  if (!ipAllowed || !userAllowed) {
+    return NextResponse.json({ error: 'Too many sign-in attempts. Try again later.' }, { status: 429 });
+  }
 
   const user = username ? await prisma.user.findUnique({ where: { username } }) : null;
   const ok = user ? await verifyPassword(password, user.passwordHash) : false;
@@ -1919,7 +2075,7 @@ export async function POST(req: NextRequest) {
 - [ ] **Step 9: 核对编译与测试**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: vitest 15 个文件全过；`src/app/api/cards/route.ts`、`src/app/api/cards/grade/route.ts`、`src/app/api/cards/missed/route.ts`、`src/app/api/wordbook/import/route.ts` 已清零，tsc 错误只剩在 `src/app/api/sessions/route.ts`、`src/app/api/review/today/route.ts`、`src/app/api/transcribe/route.ts` 里，清单没有变长。
+Expected: vitest 16 个文件全过；`src/app/api/cards/route.ts`、`src/app/api/cards/grade/route.ts`、`src/app/api/cards/missed/route.ts`、`src/app/api/wordbook/import/route.ts` 已清零，tsc 错误只剩在 `src/app/api/sessions/route.ts`、`src/app/api/review/today/route.ts`、`src/app/api/transcribe/route.ts` 里，清单没有变长。
 
 - [ ] **Step 10: 提交**
 
@@ -2617,7 +2773,7 @@ import { localDayHeader } from '../../db/client';
 - [ ] **Step 8: 核对编译与测试**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: tsc 0 错误；vitest 16 个文件全过（11 个原有 + `auth`、`auth-session`、`ratelimit`、`cards-merge`、`quota`）
+Expected: tsc 0 错误；vitest 17 个文件全过（11 个原有 + `auth`、`auth-session`、`ratelimit`、`claim`、`cards-merge`、`quota`）
 
 - [ ] **Step 9: 提交**
 
@@ -3105,7 +3261,7 @@ self.addEventListener('message', (event) => {
 - [ ] **Step 8: 核对编译、测试与构建**
 
 Run: `npx tsc --noEmit`、`npx vitest run`、`npm run build`
-Expected: tsc 0 错误；vitest 16 个文件全过；build 退出码 0
+Expected: tsc 0 错误；vitest 17 个文件全过；build 退出码 0
 
 - [ ] **Step 9: 在副本上做浏览器实测**
 
@@ -3445,7 +3601,7 @@ Expected: 23 行全部 PASS，末行 `All isolation checks passed.`，退出码 
 - [ ] **Step 5: 全量回归**
 
 Run: `npx tsc --noEmit`、`npx vitest run`、`npm run build`
-Expected: tsc 0 错误；vitest 16 个文件全过；build 退出码 0
+Expected: tsc 0 错误；vitest 17 个文件全过；build 退出码 0
 
 - [ ] **Step 6: 正式库收尾与上线前清单**
 
