@@ -4047,7 +4047,8 @@ git commit -m "fix(ui): share the error helper, cover 401 on metered calls, surf
 
 **Files:**
 - Create: `scripts/verify-isolation.mjs`
-- 无其他代码改动：脚本只读接口、自己在副本里建 fixture，并清理自己创建的音频文件
+- 脚本只读接口、自己在副本里建 fixture，并清理自己创建的音频文件
+- Modify（Step 8 的人工裁决收尾）：`src/lib/i18n.tsx`、`src/components/Shell.tsx`
 
 **Interfaces:**
 - Consumes: Task 4 的注册接口；Task 5–11 的全部隔离接口；Task 2 的表结构（`Card.ownerId`、`UserCard`、`Session.userId`、`Lecture.userId`、`UserSetting`、`AiUsage`）
@@ -4063,10 +4064,13 @@ git commit -m "fix(ui): share the error helper, cover 401 on metered calls, surf
 import { PrismaClient } from '@prisma/client';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const base = (process.argv[2] ?? 'http://localhost:3001').replace(/\/$/, '');
 const prisma = new PrismaClient();
-const UPLOAD_DIR = path.join(process.cwd(), 'data', 'uploads');
+// Resolved from this file rather than process.cwd(): the server reads process.cwd()/data/uploads,
+// and the script may be launched from a different working directory.
+const UPLOAD_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'uploads');
 
 let failures = 0;
 function check(name, ok, detail = '') {
@@ -4293,19 +4297,21 @@ process.exit(failures === 0 ? 0 : 1);
 
 - [ ] **Step 2: 在副本上启动服务**
 
-~~~powershell
-Set-Location 'D:/Documents/qwen-agent/1m9r7WTN7z/英语学习/lingualab'
-Copy-Item -LiteralPath 'prisma/dev.db' -Destination 'prisma/verify.db' -Force
-$env:DATABASE_URL='file:./verify.db'; npm run start -- -p 3001
+必须跑 worktree 的构建产物（先在 worktree 里 `npm run build`），主目录还停在基线提交上。`Set-Location` 会被本机策略拦，改用 Git Bash 的 `cd`（从 `D:/Documents/qwen-agent/1m9r7WTN7z/英语学习` 起跑）：
+
+~~~bash
+cd lingualab/.worktrees/multi-user-accounts
+cp prisma/dev.db prisma/verify.db
+DATABASE_URL='file:./verify.db' npm run start -- -p 3001
 ~~~
 
 保持这个终端开着，另开一个终端跑脚本。
 
 - [ ] **Step 3: 运行校验脚本**
 
-~~~powershell
-Set-Location 'D:/Documents/qwen-agent/1m9r7WTN7z/英语学习/lingualab'
-$env:DATABASE_URL='file:./verify.db'; node scripts/verify-isolation.mjs http://localhost:3001
+~~~bash
+cd lingualab/.worktrees/multi-user-accounts
+DATABASE_URL='file:./verify.db' node scripts/verify-isolation.mjs http://localhost:3001
 ~~~
 
 Expected: 23 行全部 PASS，末行 `All isolation checks passed.`，退出码 0。任何一行 FAIL 就停下来修那一层，不要跳过。
@@ -4327,27 +4333,49 @@ Expected: 23 行全部 PASS，末行 `All isolation checks passed.`，退出码 
 Run: `npx tsc --noEmit`、`npx vitest run`、`npm run build`
 Expected: tsc 0 错误；vitest 19 个文件全过（Task 11 Step 11d 新增 `client-auth`）；build 退出码 0
 
-- [ ] **Step 6: 正式库收尾与上线前清单**
+- [ ] **Step 6: 正式库收尾与上线前清单（controller + 人工确认，implementer 不执行）**
 
-~~~powershell
-Set-Location 'D:/Documents/qwen-agent/1m9r7WTN7z/英语学习/lingualab'
-npm run build
-pm2 restart lingualab
-~~~
+人工裁决：implementer 只做副本上的验证（Step 1–5、7、8）。本步骤改正式库与线上进程，必须在人工明确确认后由 controller 执行；implementer 不得执行其中任何一条。
 
-然后按顺序确认：
+按顺序做，不要跳步：
 
-1. 如果 Task 2 的迁移还没在正式库上跑过，先按 Task 2 的步骤跑完，不要跳过。
-2. 打开 `http://localhost:3000/`，**立刻注册自己的账号**——第一个注册的人会继承全部历史数据。
-3. 确认 Dashboard 的会话数、复习队列与迁移前一致，词库仍是 1227 张卡。
-4. 确认无误后再对外暴露（内网穿透或部署）。
-5. 记住忘记密码只能跑 `node scripts/reset-password.mjs <用户名> <新密码>`。
+1. 先给 `scripts/migrate-multiuser.mjs` 的 `prisma.$transaction(async (tx) => { … })` 加上 `{ timeout: 60000, maxWait: 30000 }`——正式库有 1227 张卡与 25 个会话，默认 5 秒事务超时会在正式库上失败。改完在 worktree 里跑一次 `--verify` 确认脚本仍可用。
+2. 把 `feat/multi-user-accounts` 合并进 `main`（主目录现在还停在基线 `fe118b1`，直接 `npm run build` 跑的是旧代码）。合并前确认 worktree 工作树干净、`npx tsc --noEmit` 0 错误、vitest 19 个文件全过。
+3. 在主目录按 Task 2 的步骤在正式库上跑迁移（`--snapshot` → `--apply` → `--verify`），不要跳过；正式库 `prisma/dev.db` 只在这一步被改一次。
+4. 主目录 `npm run build`，然后 `pm2 restart lingualab`。
+5. 打开 `http://localhost:3000/`，**立刻注册自己的账号**——第一个注册的人会继承全部历史数据。
+6. 确认 Dashboard 的会话数、复习队列与迁移前一致，词库仍是 1227 张卡。
+7. 确认无误后再对外暴露（内网穿透或部署）。
+8. 忘记密码只能跑 `node scripts/reset-password.mjs <用户名> <新密码>`。
+
+推送到 GitHub（`Luccamoon/lingualab`，公开）不在本步骤里：需要先由人工执行 `gh auth login`，再单独确认。
 
 - [ ] **Step 7: 提交**
 
 ~~~bash
 git add scripts/verify-isolation.mjs
 git commit -m "test: two-account isolation and quota verification script"
+~~~
+
+- [ ] **Step 8: 收尾修复（人工裁决）**
+
+Task 11 修复轮留下两条新 Minor，人工裁决在本任务里一并修掉。
+
+**8a. 三条新 toast 补 ZH 键。** `src/lib/i18n.tsx` 的 `ZH` 表 `// Accounts` 段补：
+
+~~~ts
+  'Could not sign out. Check your connection and try again.': '退出失败，请检查网络后重试。',
+  'Signed out, but cached data could not be cleared on this device.': '已退出，但本设备上的缓存数据没能清掉。',
+  'Cached data from the previous account could not be cleared on this device.': '上一个账号的缓存数据没能清掉。',
+~~~
+
+**8b. 退出时清理失败的提示要能真正显示。** `src/components/Shell.tsx` 现在在 `toast(...)` 之后立刻 `window.location.reload()`；`toast()` 只把消息推给监听器、要等下一次 React 提交才渲染，所以这条提示永远画不出来。改成：清理失败时先让提示停留再刷新（例如 `setTimeout(() => window.location.reload(), 4000)`），清理成功时仍然立刻刷新。`clearLocalData` 的 `console.warn` 保留。
+
+Expected: tsc 0 错误；vitest 19 个文件全过；build 退出码 0。如果成本不高，在副本上重跑一次退出流程确认提示可见；否则在报告里写明未复验。提交：
+
+~~~bash
+git add src/lib/i18n.tsx src/components/Shell.tsx
+git commit -m "fix(ui): translate the sign-out toasts and let the clear-failure notice paint"
 ~~~
 
 ---
