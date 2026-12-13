@@ -1456,6 +1456,7 @@ git commit -m "feat(settings): per-user settings backed by UserSetting"
 - Modify: `src/app/api/backup/route.ts`
 - Modify: `src/db/backup.ts`
 - Modify: `src/components/BackupPanel.tsx`
+- Modify: `tests/backup.test.ts`（实现时发现的计划缺口，见 Step 6）
 
 **Interfaces:**
 - Consumes: Task 3 的 `authOr401`；Task 2 的表结构
@@ -1736,6 +1737,85 @@ Expected: vitest 全过；`src/app/api/backup/route.ts` 已清零，tsc 错误�
 ~~~bash
 git add src/app/api/backup/route.ts src/db/backup.ts src/components/BackupPanel.tsx
 git commit -m "feat(backup): per-user v2 export and import"
+~~~
+
+---
+
+- [ ] **Step 6: 把 `tests/backup.test.ts` 迁到 v2**
+
+> 计划缺口（Task 6 实现时发现）：仓库里原有的 `tests/backup.test.ts` 用的是 v1 夹具（`version: 1`、没有 `progress`），并且断言「version 2 被拒绝」。Step 1 把 `validateBackup` 改成只接受 v2 之后，这个文件必然变红，vitest 无法全过，tsc 清单也会多出一个文件，两条都与 Global Constraints 冲突。裁决：把这个测试迁到 v2，而不是放宽实现。
+
+~~~ts
+// tests/backup.test.ts
+import { describe, expect, it } from 'vitest';
+import { validateBackup, type Backup } from '../src/db/backup';
+
+function validBackup(): Backup {
+  return {
+    app: 'lingualab',
+    version: 2,
+    exportedAt: '2026-12-10T12:00:00.000Z',
+    cards: [
+      {
+        id: 'card-1',
+        surface: 'cache',
+        source: 'cs-term',
+        srs: { due: '2026-12-11T12:00:00.000Z', interval: 1, ease: 2.5, reps: 1, lapses: 0 },
+      },
+    ],
+    progress: [
+      {
+        cardId: 'card-1',
+        srs: { due: '2026-12-11T12:00:00.000Z', interval: 1, ease: 2.5, reps: 1, lapses: 0 },
+      },
+    ],
+    sessions: [],
+    attempts: [],
+    lectures: [],
+    settings: [{ key: 'seeded-v1', value: true }],
+  };
+}
+
+describe('validateBackup', () => {
+  it('accepts a well-formed backup', () => {
+    expect(validateBackup(validBackup()).cards).toHaveLength(1);
+  });
+
+  it('rejects non-objects and foreign files', () => {
+    expect(() => validateBackup(null)).toThrow();
+    expect(() => validateBackup({ app: 'other', version: 2 })).toThrow(/LinguaLab/);
+  });
+
+  it('rejects unsupported versions', () => {
+    expect(() => validateBackup({ ...validBackup(), version: 1 })).toThrow(/version/);
+  });
+
+  it('rejects missing tables', () => {
+    const b = validBackup() as Partial<Backup>;
+    delete b.attempts;
+    expect(() => validateBackup(b)).toThrow(/attempts/);
+  });
+
+  it('rejects cards with invalid srs fields', () => {
+    const b = validBackup();
+    b.cards[0].srs.ease = 'high' as unknown as number;
+    expect(() => validateBackup(b)).toThrow(/invalid card/);
+  });
+
+  it('rejects progress entries with invalid srs fields', () => {
+    const b = validBackup();
+    b.progress[0].srs.ease = 'high' as unknown as number;
+    expect(() => validateBackup(b)).toThrow(/invalid progress/);
+  });
+});
+~~~
+
+Run: `npx tsc --noEmit` 然后 `npx vitest run`
+Expected: vitest 15 个文件 111 个用例全过；`src/app/api/backup/route.ts` 与 `tests/backup.test.ts` 都是 0 错误，tsc 错误只剩 18 处 / 7 个文件（`cards/grade` 4、`cards/missed` 3、`cards/route` 4、`review/today` 3、`sessions` 1、`transcribe` 2、`wordbook/import` 1），清单没有变长。
+
+~~~bash
+git add tests/backup.test.ts
+git commit -m "test(backup): move the backup validation test to v2"
 ~~~
 
 ---
