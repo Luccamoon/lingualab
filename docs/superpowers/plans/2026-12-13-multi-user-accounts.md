@@ -21,7 +21,7 @@
 - 项目当前不是 git 仓库。Task 0 会初始化 git；如果用户拒绝，把所有 Commit 步骤当作检查点跳过。
 - 迁移期间应用不可用，必须先 `pm2 stop lingualab`。
 - 与设计文档的一处细化：设计里写的是给 `Setting` 加 `userId`，实现改为新建 `UserSetting` 表并删除 `Setting`。原因是 `Setting` 以 `key` 为主键，改主键会触发 SQLite 重建并要求新列有默认值，容易丢数据；换新表可以零风险迁移。
-- 与设计文档的第二处细化：设计写「计数在请求开始时加」，实现改为「先做便宜的输入校验，再计数，再调用付费接口」。目的相同（失败的付费请求不能免费重试），差别是缺参数、未知 action 这类 400 不扣额度。
+- 与设计文档的第二处细化：设计写「计数在请求开始时加」，实现改为「先做便宜的输入校验与 provider 配置检查，再计数，再调用付费接口」。目的相同（失败的付费请求不能免费重试），差别是缺参数、未知 action 这类 400 与 provider 未配置的 503 都不扣额度。
 
 ## File Structure
 
@@ -2972,7 +2972,7 @@ git commit -m "test(lectures): cover per-user access control for lectures, audio
   - `AI_DAILY_LIMIT = 20`、`TRANSCRIBE_DAILY_LIMIT = 5`
   - `type QuotaKind = 'ai' | 'transcribe'`
   - `limitFor(kind: QuotaKind): number`
-  - `resolveDay(header: string | null, now?: Date): string`
+  - `resolveDay(header: string | null, now?: Date): string`（只接受与服务器 UTC 日期相差 ≤1 天的真实日期，其余回退到 UTC 日期）
   - `evaluateQuota(count: number, limit: number): { allowed: boolean; remaining: number }`
   - `consumeQuota(userId: string, kind: QuotaKind, day: string): Promise<{ allowed: boolean; remaining: number; limit: number }>`
   - 客户端 `localDayHeader(): Record<string, string>`（`src/db/client.ts`）
@@ -3021,15 +3021,22 @@ describe('limits', () => {
 });
 
 describe('resolveDay', () => {
-  it('trusts a well-formed client day', () => {
-    expect(resolveDay('2026-12-13')).toBe('2026-12-13');
+  const now = new Date('2026-12-13T23:30:00.000Z');
+
+  it('trusts a real client day within one day of the server day', () => {
+    expect(resolveDay('2026-12-13', now)).toBe('2026-12-13');
+    expect(resolveDay('2026-12-14', now)).toBe('2026-12-14');
+    expect(resolveDay('2026-12-12', now)).toBe('2026-12-12');
   });
 
-  it('falls back to the UTC day for a missing or malformed header', () => {
-    const now = new Date('2026-12-13T23:30:00.000Z');
+  it('falls back to the UTC day for a missing, malformed, impossible or out-of-range header', () => {
     expect(resolveDay(null, now)).toBe('2026-12-13');
     expect(resolveDay('13/12/2026', now)).toBe('2026-12-13');
     expect(resolveDay('2026-12-13T00:00:00Z', now)).toBe('2026-12-13');
+    expect(resolveDay('2026-99-99', now)).toBe('2026-12-13');
+    expect(resolveDay('2026-02-30', now)).toBe('2026-12-13');
+    expect(resolveDay('2026-12-15', now)).toBe('2026-12-13');
+    expect(resolveDay('2026-12-01', now)).toBe('2026-12-13');
   });
 });
 
@@ -3096,14 +3103,26 @@ export function limitFor(kind: QuotaKind): number {
 }
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The client sends its local calendar day so the allowance resets at the user's
- * midnight. Anything else falls back to the server's UTC day.
+ * midnight. A forged or stale header would hand out a fresh allowance, so only a
+ * real calendar date within one day of the server's UTC day is accepted; anything
+ * else falls back to the server day.
  */
 export function resolveDay(header: string | null, now: Date = new Date()): string {
-  if (header && DAY_RE.test(header)) return header;
-  return now.toISOString().slice(0, 10);
+  const serverDay = now.toISOString().slice(0, 10);
+  if (!header || !DAY_RE.test(header)) return serverDay;
+
+  const clientMidnight = new Date(`${header}T00:00:00.000Z`);
+  if (Number.isNaN(clientMidnight.getTime())) return serverDay;
+  // Reject dates JavaScript would silently roll over, e.g. 2026-02-30.
+  if (clientMidnight.toISOString().slice(0, 10) !== header) return serverDay;
+
+  const serverMidnight = new Date(`${serverDay}T00:00:00.000Z`);
+  if (Math.abs(clientMidnight.getTime() - serverMidnight.getTime()) > DAY_MS) return serverDay;
+  return header;
 }
 
 export function evaluateQuota(count: number, limit: number): { allowed: boolean; remaining: number } {
@@ -3140,7 +3159,7 @@ export async function consumeQuota(
 - [ ] **Step 4: 运行测试确认通过**
 
 Run: `npx vitest run tests/quota.test.ts`
-Expected: PASS，8 个用例全过
+Expected: PASS，9 个用例全过
 
 - [ ] **Step 5: 给 /api/ai 加鉴权与额度**
 
@@ -3151,7 +3170,7 @@ import { authOr401 } from '@/lib/server/http';
 import { consumeQuota, resolveDay } from '@/lib/server/quota';
 ~~~
 
-把 `POST` 的开头——从 `export async function POST(req: NextRequest) {` 到 `let provider;` 之前——整段替换成：
+把 `POST` 的开头——从 `export async function POST(req: NextRequest) {` 到 `let provider;` 之前——整段替换成（`let provider;` 与它的 `try/catch` 现在包含在这个替换块里，原位置那一段要一并删掉，不要留下重复声明）：
 
 ~~~ts
 export async function POST(req: NextRequest) {
@@ -3166,13 +3185,28 @@ export async function POST(req: NextRequest) {
     messages?: ChatMessage[];
   };
 
-  // Reject an unknown action before charging the daily allowance.
+  // Nothing may cost allowance until the request is known to be well-formed and
+  // the provider is configured: a 400 or a 503 must leave the counter untouched.
   const KNOWN_ACTIONS: Action[] = ['reading-annotate', 'speaking-roleplay', 'writing-coach', 'speaking-extract'];
   if (!KNOWN_ACTIONS.includes(body.action)) {
     return NextResponse.json({ error: `unknown action: ${String(body.action)}` }, { status: 400 });
   }
+  if ((body.action === 'reading-annotate' || body.action === 'writing-coach') && !body.text?.trim()) {
+    return NextResponse.json({ error: 'text required' }, { status: 400 });
+  }
+  if (body.action === 'speaking-extract' && !body.messages?.length) {
+    return NextResponse.json({ error: 'messages required' }, { status: 400 });
+  }
 
-  // Charge first: a provider error must not give the caller a free retry.
+  let provider;
+  try {
+    provider = getProvider();
+  } catch (err) {
+    return configError(err);
+  }
+
+  // Charge last, immediately before the paid call: a provider error must not give
+  // the caller a free retry.
   const quota = await consumeQuota(auth.id, 'ai', resolveDay(req.headers.get('x-lingualab-day')));
   if (!quota.allowed) {
     return NextResponse.json(
@@ -3187,7 +3221,7 @@ export async function POST(req: NextRequest) {
 
 ~~~
 
-`let provider;` 以及后面的 `try { ... } catch { ... }` 全部保持原样；`switch` 里的 `default` 分支可以留着，它现在永远不会命中。
+`switch` 及其内部各分支的必填校验、`default` 分支全部保持原样（这些校验现在已在计数之前做过，分支里的重复校验不可达，保留它们只是为了让 diff 最小）。原来位于计费块之后的 `let provider; try { provider = getProvider(); } catch (err) { return configError(err); }` 那一段必须删掉，否则会重复声明同一个变量。
 
 - [ ] **Step 6: 给 /api/transcribe 加额度**
 
@@ -3224,7 +3258,7 @@ JSON 分支里，放在 `if (!body.url) return ...` 之后、`const segments = a
       if (denied) return denied;
 ~~~
 
-multipart 分支里，放在 `if (file.size > MAX_UPLOAD_BYTES) { ... }` 之后、`const buffer = Buffer.from(await file.arrayBuffer());` 之前，同样这两行。
+multipart 分支里，放在 `if (file.size > MAX_UPLOAD_BYTES) { ... }` 之后、`const buffer = Buffer.from(await file.arrayBuffer());` 之前，同样这两行。（两个分支的计费点都已经落在便宜的校验之后，不需要再调整顺序。）
 
 - [ ] **Step 7: 客户端带上本地日期头**
 
@@ -4055,7 +4089,7 @@ console.log(failures === 0 ? '\nAll isolation checks passed.' : `\n${failures} c
 process.exit(failures === 0 ? 0 : 1);
 ~~~
 
-脚本会在副本里留下两个账号和它们的 fixture 行；副本本来就是用来验证的，不需要清理。
+脚本会在副本里留下两个账号和它们的 fixture 行；副本本来就是用来验证的，不需要清理。两条额度断言要求 provider 已配置（`.env` 里有 key）：`/api/ai` 现在先做必填校验与 `getProvider()`，未配置时会返回 503 而不是 429。
 
 - [ ] **Step 2: 在副本上启动服务**
 
