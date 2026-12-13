@@ -96,11 +96,21 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    for (const p of backup.progress) {
-      const exists = await tx.card.findUnique({ where: { id: p.cardId }, select: { id: true } });
-      if (!exists) continue;
-      await tx.userCard.create({
-        data: {
+    // One query for the cards that exist, then a single batched insert: a per-row
+    // findUnique + create would be ~2450 round trips for a 1227-row account and blow
+    // Prisma's default 5s interactive-transaction timeout.
+    const progressRows = backup.progress;
+    const existingCards = progressRows.length
+      ? await tx.card.findMany({
+          where: { id: { in: progressRows.map((p) => p.cardId) } },
+          select: { id: true },
+        })
+      : [];
+    const existingIds = new Set(existingCards.map((c) => c.id));
+    const rows = progressRows.filter((p) => existingIds.has(p.cardId));
+    if (rows.length) {
+      await tx.userCard.createMany({
+        data: rows.map((p) => ({
           userId: auth.id,
           cardId: p.cardId,
           due: new Date(p.srs.due),
@@ -110,7 +120,7 @@ export async function POST(req: NextRequest) {
           lapses: p.srs.lapses,
           lastReview: p.lastReview ? new Date(p.lastReview) : null,
           firstReview: p.firstReview ? new Date(p.firstReview) : null,
-        },
+        })),
       });
     }
 
@@ -130,7 +140,12 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // Attempts carry no foreign key to Session, so a crafted backup could otherwise
+    // write rows into another user's sessions. Only accept the sessions this import
+    // just created; anything else is dropped.
+    const importedSessionIds = new Set(backup.sessions.map((s) => s.id));
     for (const a of backup.attempts) {
+      if (!importedSessionIds.has(a.sessionId)) continue;
       await tx.attempt.create({
         data: { ...a, at: new Date(a.at) },
       });

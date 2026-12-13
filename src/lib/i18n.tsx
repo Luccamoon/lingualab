@@ -267,8 +267,8 @@ export const ZH: Record<string, string> = {
 
   // Backup
   'Backup & restore': '备份与恢复',
-  'Full JSON export of every table (cards, sessions, attempts, lectures, settings). Restoring replaces all local data.':
-    '以 JSON 导出全部数据表（卡片、会话、尝试、讲座、设置）。恢复会替换全部本地数据。',
+  'Full JSON export of your own cards, progress, sessions, attempts, lectures and settings. Restoring replaces your own data only; shared decks and other accounts are untouched.':
+    '以 JSON 导出你自己的卡片、进度、会话、尝试、讲座与设置。恢复只替换你自己的数据，共享词库与其他账号不受影响。',
   'Export all data (JSON)': '导出全部数据 (JSON)',
   'Import backup…': '导入备份…',
 };

@@ -45,7 +45,7 @@ export function BackupPanel() {
     <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
       <h2 className="text-sm font-semibold text-zinc-200">{t('Backup & restore')}</h2>
       <p className="mt-1 text-xs text-zinc-500">
-        <Bi en="Full JSON export of every table (cards, sessions, attempts, lectures, settings). Restoring replaces all local data." />
+        <Bi en="Full JSON export of your own cards, progress, sessions, attempts, lectures and settings. Restoring replaces your own data only; shared decks and other accounts are untouched." />
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
         <button
