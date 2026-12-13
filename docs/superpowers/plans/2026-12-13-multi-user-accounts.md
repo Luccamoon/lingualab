@@ -2496,6 +2496,8 @@ git commit -m "fix(cards): persist the missed-word backfill and seed content col
 - Modify: `src/app/api/sessions/end/route.ts`
 - Modify: `src/app/api/attempts/route.ts`
 - Modify: `src/app/api/review/today/route.ts`
+- Modify: `vitest.config.ts`（评审后追加，见 Step 7）
+- Test: `tests/auth-routes.test.ts`（评审后追加，见 Step 7）
 
 **Interfaces:**
 - Consumes: Task 3 的 `authOr401`；Task 2 的 `Session.userId`、`UserCard.firstReview`
@@ -2702,6 +2704,68 @@ Expected: vitest 全过；`src/app/api/sessions/route.ts`、`src/app/api/attempt
 ~~~bash
 git add src/app/api/sessions src/app/api/attempts src/app/api/review
 git commit -m "feat(sessions): scope sessions, attempts and review counters to the user"
+~~~
+
+---
+
+- [ ] **Step 7: 按评审裁决修订（空 sessionId 与路由级测试）**
+
+> 人工裁决（Task 8 评审）：(1) `GET /api/attempts?sessionId=`（空串）时归属校验被跳过、查询变成 `sessionId: ''`，会返回所有 sessionId 为空的答题记录而不分用户——空串必须和缺省一样退回调用者自己的会话。(2) 本任务新加的鉴权逻辑没有任何提交的测试，根因是 `vitest.config.ts` 没有 `@/` 别名，路由处理器根本导入不了——加上别名，并补一个不碰数据库的路由级测试。本 Step 取代 Step 3 的 GET 查询条件，并新增 `vitest.config.ts` 与 `tests/auth-routes.test.ts`。
+
+**7a. 空 sessionId 走归属校验**
+
+`src/app/api/attempts/route.ts` 的 GET 查询改成（其余不变）：
+
+~~~ts
+  const rows = await prisma.attempt.findMany({
+    // `||`, not `??`: an empty `?sessionId=` must fall back to the caller's own
+    // sessions, otherwise the query matches every attempt stored with ''.
+    where: { sessionId: sessionId || { in: ownIds } },
+    orderBy: { at: 'asc' },
+  });
+~~~
+
+**7b. vitest 的 `@/` 别名**
+
+`vitest.config.ts` 改成：
+
+~~~ts
+import { defineConfig } from 'vitest/config';
+import path from 'node:path';
+
+export default defineConfig({
+  test: {
+    environment: 'node',
+    include: ['tests/**/*.test.ts'],
+  },
+  resolve: {
+    // Route handlers import through `@/`; without this alias no test can import them.
+    alias: { '@': path.resolve(__dirname, 'src') },
+  },
+});
+~~~
+
+**7c. 路由级测试 `tests/auth-routes.test.ts`**
+
+新增一个不访问数据库的路由级测试（mock `@/lib/server/prisma` 与 `@/lib/server/http`，写法与 `tests/auth-session.test.ts` 一致），至少覆盖：
+
+1. 六个入口（`GET`/`POST /api/sessions`、`POST /api/sessions/end`、`GET`/`POST /api/attempts`、`GET /api/review/today`）在 `authOr401` 返回 401 响应时都原样返回 401，并且没有任何 prisma 方法被调用。
+2. `POST /api/sessions/end` 指向别人的会话返回 404，且不写库。
+3. `GET /api/attempts?sessionId=<别人的会话>` 返回 404。
+4. `GET /api/attempts?sessionId=`（空串）不得用 `sessionId: ''` 查询，必须退回调用者自己的会话 id 集合。
+5. `POST /api/attempts` 指向别人的会话返回 404，且不写库。
+6. `GET /api/sessions` 与 `GET /api/review/today` 的查询条件里带 `userId: <调用者>`。
+
+每条断言都必须能在删掉对应的归属过滤后失败——提交前逐条做一次临时实验（改坏一处、跑测试、确认变红、改回），并在报告里写下实验结果。
+
+**7d. 核对与提交**
+
+Run: `npx tsc --noEmit` 然后 `npx vitest run`
+Expected: vitest 17 个文件全过（新增 `tests/auth-routes.test.ts`）；tsc 仍是 2 处错误且都在 `src/app/api/transcribe/route.ts`，`vitest.config.ts`、`src/app/api/attempts/route.ts` 与新测试都是 0 错误。
+
+~~~bash
+git add src/app/api/attempts/route.ts vitest.config.ts tests/auth-routes.test.ts
+git commit -m "fix(sessions): scope an empty sessionId to the caller and add route-level auth tests"
 ~~~
 
 ---
@@ -3176,7 +3240,7 @@ import { localDayHeader } from '../../db/client';
 - [ ] **Step 8: 核对编译与测试**
 
 Run: `npx tsc --noEmit` 然后 `npx vitest run`
-Expected: tsc 0 错误；vitest 17 个文件全过（11 个原有 + `auth`、`auth-session`、`ratelimit`、`claim`、`cards-merge`、`quota`）
+Expected: tsc 0 错误；vitest 18 个文件全过（11 个原有 + `auth`、`auth-session`、`ratelimit`、`claim`、`cards-merge`、`quota`、`auth-routes`）
 
 - [ ] **Step 9: 提交**
 
@@ -3664,7 +3728,7 @@ self.addEventListener('message', (event) => {
 - [ ] **Step 8: 核对编译、测试与构建**
 
 Run: `npx tsc --noEmit`、`npx vitest run`、`npm run build`
-Expected: tsc 0 错误；vitest 17 个文件全过；build 退出码 0
+Expected: tsc 0 错误；vitest 18 个文件全过；build 退出码 0
 
 - [ ] **Step 9: 在副本上做浏览器实测**
 
@@ -4004,7 +4068,7 @@ Expected: 23 行全部 PASS，末行 `All isolation checks passed.`，退出码 
 - [ ] **Step 5: 全量回归**
 
 Run: `npx tsc --noEmit`、`npx vitest run`、`npm run build`
-Expected: tsc 0 错误；vitest 17 个文件全过；build 退出码 0
+Expected: tsc 0 错误；vitest 18 个文件全过；build 退出码 0
 
 - [ ] **Step 6: 正式库收尾与上线前清单**
 
