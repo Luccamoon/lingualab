@@ -4139,8 +4139,20 @@ await prisma.userCard.create({
     firstReview: new Date(),
   },
 });
-await prisma.userCard.create({
-  data: {
+// Upsert, not create: on a migrated copy the claim already handed alice a progress row
+// for every card, including this shared one (scripts/migrate-multiuser.mjs --apply).
+await prisma.userCard.upsert({
+  where: { userId_cardId: { userId: alice.id, cardId: shared.id } },
+  update: {
+    due: new Date(),
+    interval: 7,
+    ease: 2.5,
+    reps: 7,
+    lapses: 0,
+    lastReview: new Date(),
+    firstReview: new Date(),
+  },
+  create: {
     userId: alice.id,
     cardId: shared.id,
     due: new Date(),
