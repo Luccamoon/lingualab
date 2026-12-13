@@ -3868,13 +3868,14 @@ Expected: tsc 0 错误；vitest 18 个文件全过；build 退出码 0
 
 - [ ] **Step 9: 在副本上做浏览器实测**
 
-启动一个跑在副本上的服务（不要动 `prisma/dev.db`）：
+启动一个跑在副本上的服务（不要动 `prisma/dev.db`）。必须跑 worktree 的构建产物——Step 8 已经在 worktree 里 `npm run build`；主目录还停在基线提交上，从那里启动跑的是旧代码：
 
 ~~~powershell
-Set-Location 'D:/Documents/qwen-agent/1m9r7WTN7z/英语学习/lingualab'
-Copy-Item -LiteralPath 'prisma/dev.db' -Destination 'prisma/verify.db' -Force
-$env:DATABASE_URL='file:./verify.db'; npm run start -- -p 3001
+Copy-Item -LiteralPath '<worktree>\prisma\dev.db' -Destination '<worktree>\prisma\verify.db' -Force
+$env:DATABASE_URL='file:./verify.db'; npm --prefix '<worktree>' run start -- -p 3001
 ~~~
+
+`<worktree>` 是 `D:\Documents\qwen-agent\1m9r7WTN7z\英语学习\lingualab\.worktrees\multi-user-accounts`。三条注意：不要 `Set-Location`（本机策略会拦「先切目录再写」的命令），用绝对路径的 `Copy-Item` 与 `npm --prefix`；`$env:DATABASE_URL` 会盖过 worktree 里 `.env` 的值（Next 不会覆盖已存在的环境变量），所以服务读的是 `prisma/verify.db`；`prisma/dev.db` 在这一步只被读取。
 
 然后在浏览器里打开 `http://localhost:3001/`，逐条确认：
 
