@@ -4,13 +4,19 @@ import { validateBackup, type Backup } from '../src/db/backup';
 function validBackup(): Backup {
   return {
     app: 'lingualab',
-    version: 1,
+    version: 2,
     exportedAt: '2026-12-10T12:00:00.000Z',
     cards: [
       {
         id: 'card-1',
         surface: 'cache',
         source: 'cs-term',
+        srs: { due: '2026-12-11T12:00:00.000Z', interval: 1, ease: 2.5, reps: 1, lapses: 0 },
+      },
+    ],
+    progress: [
+      {
+        cardId: 'card-1',
         srs: { due: '2026-12-11T12:00:00.000Z', interval: 1, ease: 2.5, reps: 1, lapses: 0 },
       },
     ],
@@ -28,11 +34,11 @@ describe('validateBackup', () => {
 
   it('rejects non-objects and foreign files', () => {
     expect(() => validateBackup(null)).toThrow();
-    expect(() => validateBackup({ app: 'other', version: 1 })).toThrow(/LinguaLab/);
+    expect(() => validateBackup({ app: 'other', version: 2 })).toThrow(/LinguaLab/);
   });
 
   it('rejects unsupported versions', () => {
-    expect(() => validateBackup({ ...validBackup(), version: 2 })).toThrow(/version/);
+    expect(() => validateBackup({ ...validBackup(), version: 1 })).toThrow(/version/);
   });
 
   it('rejects missing tables', () => {
@@ -45,5 +51,11 @@ describe('validateBackup', () => {
     const b = validBackup();
     b.cards[0].srs.ease = 'high' as unknown as number;
     expect(() => validateBackup(b)).toThrow(/invalid card/);
+  });
+
+  it('rejects progress entries with invalid srs fields', () => {
+    const b = validBackup();
+    b.progress[0].srs.ease = 'high' as unknown as number;
+    expect(() => validateBackup(b)).toThrow(/invalid progress/);
   });
 });
