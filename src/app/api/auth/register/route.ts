@@ -12,10 +12,16 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
-  // The address bucket only applies when a real client address is available. With a
-  // shared 'unknown' key it would cap registrations for everyone at once.
+  // Without a real client address the per-address bucket has nothing to key on. That is
+  // the default deployment: Next 14.2 never fills req.ip and TRUST_PROXY ships empty, so
+  // skipping registration metering there left an unmetered endpoint handing out accounts
+  // with 20 AI and 5 transcription calls of paid usage a day each. A shared global bucket
+  // takes the address bucket's place at a looser threshold. One attacker can still spend
+  // it for everybody; that is the accepted cost of not leaving registration wide open.
   const ip = clientIp(req);
-  if (ip !== UNKNOWN_IP && !allow(`register:${ip}`, 5, 60 * 60 * 1000)) {
+  const allowed =
+    ip === UNKNOWN_IP ? allow('register:global', 20, 60 * 60 * 1000) : allow(`register:${ip}`, 5, 60 * 60 * 1000);
+  if (!allowed) {
     return NextResponse.json({ error: 'Too many registrations from this address.' }, { status: 429 });
   }
 

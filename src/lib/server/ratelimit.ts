@@ -6,9 +6,28 @@ interface Bucket {
 
 const buckets = new Map<string, Bucket>();
 
+/**
+ * Drop every bucket whose window has already closed, and report how many went.
+ * Keys are partly attacker-controlled (`login:user:<anything>`), so without a sweep
+ * the map would keep one entry per key for the life of the process.
+ */
+export function pruneExpired(now: number = Date.now()): number {
+  let removed = 0;
+  for (const [key, bucket] of buckets) {
+    if (bucket.resetAt <= now) {
+      buckets.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 export function allow(key: string, limit: number, windowMs: number, now: number = Date.now()): boolean {
   const bucket = buckets.get(key);
   if (!bucket || bucket.resetAt <= now) {
+    // Sweep before storing the new window: a flood of fresh keys costs one pass over
+    // the live buckets instead of unbounded growth. No timer needed.
+    pruneExpired(now);
     buckets.set(key, { count: 1, resetAt: now + windowMs });
     return true;
   }

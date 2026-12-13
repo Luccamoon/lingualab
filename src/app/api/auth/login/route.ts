@@ -23,12 +23,20 @@ export async function POST(req: NextRequest) {
   const username = normalizeUsername(body.username ?? '');
   const password = body.password ?? '';
 
-  // Two buckets: one per address, one per username. A spoofed or unavailable
-  // address must not hand an attacker unlimited attempts against one account.
-  // The address bucket is skipped when no real address is available: a shared
-  // 'unknown' key would let one client lock every account out of signing in.
+  // Two buckets: one per address, one per username. A spoofed or unavailable address
+  // must not hand an attacker unlimited attempts against one account.
+  //
+  // When no real address is available the per-address bucket has nothing to key on, and
+  // that is the default deployment: Next 14.2 never fills req.ip and TRUST_PROXY ships
+  // empty. Only the per-username bucket used to remain, which varying the username steps
+  // around. A shared global bucket covers the gap instead: 200 attempts per 15 minutes,
+  // far looser than the per-address rule because every client shares it. One attacker can
+  // still spend it for everybody; that is the accepted cost of not leaving sign-in
+  // unmetered, and it is cheaper than folding the unknown case into the address rule,
+  // where one client could burn the shared key and lock everyone out.
   const ip = clientIp(req);
-  const ipAllowed = ip === UNKNOWN_IP || allow(`login:ip:${ip}`, 10, 15 * 60 * 1000);
+  const ipAllowed =
+    ip === UNKNOWN_IP ? allow('login:global', 200, 15 * 60 * 1000) : allow(`login:ip:${ip}`, 10, 15 * 60 * 1000);
   const userAllowed = allow(`login:user:${username}`, 10, 15 * 60 * 1000);
   if (!ipAllowed || !userAllowed) {
     return NextResponse.json({ error: 'Too many sign-in attempts. Try again later.' }, { status: 429 });

@@ -14,6 +14,34 @@ export const maxDuration = 300;
 const UPLOAD_DIR = path.join(process.cwd(), 'data', 'uploads');
 // Whisper rejects audio above 25 MB; fail fast instead of buffering it first.
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+/** The whole multipart body: the audio limit plus room for the envelope and title. */
+const MAX_BODY_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024;
+
+/**
+ * Read a multipart body that arrived without a usable content-length, stopping the
+ * moment it passes the cap. `req.formData()` buffers whatever the client sends first,
+ * so a chunked upload could fill memory before the size check ever ran.
+ * Returns 413 instead of a form once the body is too large.
+ */
+async function readCappedForm(req: NextRequest, contentType: string): Promise<FormData | NextResponse> {
+  if (!req.body) return NextResponse.json({ error: 'audio file required' }, { status: 400 });
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel();
+      return NextResponse.json({ error: 'Audio file is too large (max 25 MB).' }, { status: 413 });
+    }
+    chunks.push(value);
+  }
+  // Parsed from the bytes just counted, with the original content-type so the multipart
+  // boundary and the filename still come through.
+  return new Response(Buffer.concat(chunks), { headers: { 'content-type': contentType } }).formData();
+}
 
 async function persistLecture(
   userId: string,
@@ -83,10 +111,13 @@ export async function POST(req: NextRequest) {
     // Audio upload (multipart).
     if (contentType.includes('multipart/form-data')) {
       const declared = Number(req.headers.get('content-length') ?? 0);
-      if (declared > MAX_UPLOAD_BYTES + 1024 * 1024) {
+      if (declared > MAX_BODY_BYTES) {
         return NextResponse.json({ error: 'Audio file is too large (max 25 MB).' }, { status: 413 });
       }
-      const form = await req.formData();
+      // A declared length is cheap to trust; without one (chunked upload) the body is
+      // read under the same cap instead of being buffered whole.
+      const form = declared > 0 ? await req.formData() : await readCappedForm(req, contentType);
+      if (form instanceof NextResponse) return form;
       const file = form.get('file');
       const title = String(form.get('title') ?? 'Uploaded lecture');
       if (!(file instanceof File)) {

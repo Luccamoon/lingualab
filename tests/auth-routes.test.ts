@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Route-level authorization tests. Nothing here touches a database: the Prisma
 // client and the auth guard are mocked, so the handlers run against fakes that
@@ -14,6 +14,7 @@ const attemptFindMany = vi.fn();
 const attemptCreate = vi.fn();
 const userCardFindMany = vi.fn();
 const userCardCount = vi.fn();
+const userFindUnique = vi.fn();
 
 // Lectures and the audio files they reference.
 const lectureFindMany = vi.fn();
@@ -52,6 +53,10 @@ vi.mock('@/lib/server/prisma', () => ({
       findMany: (...args: unknown[]) => userCardFindMany(...args),
       count: (...args: unknown[]) => userCardCount(...args),
     },
+    // Task 11: registration and sign-in look the account up by username.
+    user: {
+      findUnique: (...args: unknown[]) => userFindUnique(...args),
+    },
     // Task 10: both metered routes charge the daily allowance before the paid call.
     aiUsage: {
       findUnique: (...args: unknown[]) => aiUsageFindUnique(...args),
@@ -68,8 +73,10 @@ vi.mock('@/lib/server/prisma', () => ({
 }));
 
 const authOr401 = vi.fn();
+const setSessionCookie = vi.fn();
 vi.mock('@/lib/server/http', () => ({
   authOr401: (...args: unknown[]) => authOr401(...args),
+  setSessionCookie: (...args: unknown[]) => setSessionCookie(...args),
 }));
 
 // The upload routes read and write files: mocked so no case touches disk.
@@ -109,6 +116,9 @@ import * as lecturesRoute from '@/app/api/lectures/route';
 import * as audioRoute from '@/app/api/audio/[name]/route';
 import * as transcribeRoute from '@/app/api/transcribe/route';
 import * as aiRoute from '@/app/api/ai/route';
+import * as registerRoute from '@/app/api/auth/register/route';
+import * as loginRoute from '@/app/api/auth/login/route';
+import { allow } from '@/lib/server/ratelimit';
 import { ProviderConfigError } from '@/lib/server/provider';
 
 const prismaMocks = [
@@ -127,6 +137,7 @@ const prismaMocks = [
   lectureDelete,
   aiUsageFindUnique,
   aiUsageUpsert,
+  userFindUnique,
 ];
 
 const fsMocks = [readFile, writeFile, mkdir, unlink];
@@ -650,5 +661,88 @@ describe('/api/ai daily allowance', () => {
       limit: 20,
     });
     expect(aiUsageUpsert).not.toHaveBeenCalled();
+  });
+});
+
+// Task 13 / C1: a default deployment has no client address. Next 14.2 never fills
+// req.ip and .env.example ships TRUST_PROXY empty, so every request used to land in the
+// 'unknown' branch — the very branch that skipped the address bucket. Both endpoints now
+// fall back to a shared global bucket instead of none at all.
+describe('auth endpoints with no client address', () => {
+  const REGISTER = '/api/auth/register';
+  const LOGIN = '/api/auth/login';
+  // Fails the username rule, so a request stops before any database work or hashing:
+  // what is left to observe is the rate-limit decision alone.
+  const badCredentials = { username: 'a', password: 'short' };
+
+  function authRequest(pathname: string, headers: Record<string, string> = {}): NextRequest {
+    return new NextRequest(new URL(pathname, 'http://localhost'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(badCredentials),
+    });
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('meters registration through the global bucket', async () => {
+    vi.stubEnv('TRUST_PROXY', '');
+    // Twenty an hour is the whole fallback allowance: the first twenty are answered by
+    // the input rules, the twenty-first by the limiter.
+    for (let i = 1; i <= 20; i += 1) {
+      const res = await registerRoute.POST(authRequest(REGISTER));
+      expect(res.status, `attempt ${i}`).toBe(400);
+    }
+    const blocked = await registerRoute.POST(authRequest(REGISTER));
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toEqual({ error: 'Too many registrations from this address.' });
+  });
+
+  it('still meters a known address by its own bucket', async () => {
+    vi.stubEnv('TRUST_PROXY', '1');
+    // The global bucket is spent by the case above; a real address gets its own key and
+    // must not inherit that.
+    const res = await registerRoute.POST(authRequest(REGISTER, { 'x-forwarded-for': '203.0.113.9' }));
+    expect(res.status).toBe(400);
+  });
+
+  it('refuses sign-in through the global bucket whatever the username', async () => {
+    vi.stubEnv('TRUST_PROXY', '');
+    // A fresh username only ever dodged the per-username bucket, and the per-address
+    // bucket did not apply, so this is the bucket that actually defends the endpoint.
+    for (let i = 0; i < 200; i += 1) expect(allow('login:global', 200, 15 * 60 * 1000)).toBe(true);
+    const res = await loginRoute.POST(authRequest(LOGIN));
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: 'Too many sign-in attempts. Try again later.' });
+    // Refused before the lookup and before any password hashing.
+    expect(userFindUnique).not.toHaveBeenCalled();
+  });
+});
+
+// Task 13 / I6: an upload with no content-length used to reach req.formData() and be
+// buffered whole before the 25 MB check, so a chunked client could exhaust memory.
+describe('transcribe upload cap', () => {
+  // The module-level reset does not cover the transcription spies: they keep their call
+  // history for the whole file, so this case starts from a clean slate.
+  beforeEach(() => {
+    transcribeBuffer.mockClear();
+    writeFile.mockClear();
+    lectureCreate.mockClear();
+  });
+
+  it('refuses an oversized upload without buffering it', async () => {
+    signIn();
+    // 26 MB of audio: past the 25 MB limit plus the one-megabyte envelope allowance.
+    const form = new FormData();
+    form.append('file', new File([new Uint8Array(26 * 1024 * 1024)], 'big.mp3', { type: 'audio/mpeg' }));
+    const req = makeUploadRequest('/api/transcribe', form);
+    expect(req.headers.get('content-length')).toBeNull();
+    const res = await transcribeRoute.POST(req);
+    expect(res.status).toBe(413);
+    expect(transcribeBuffer).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(lectureCreate).not.toHaveBeenCalled();
   });
 });

@@ -208,6 +208,169 @@ check(
   aliceBackup.includes(cardId) && aliceBackup.includes(sessionId) && aliceBackup.includes(lectureId),
 );
 
+// ---- backup import: a crafted body must not copy, move or delete another user's rows ----
+async function ownedCounts(userId) {
+  const [cards, progress, sessions, lectures, settings] = await Promise.all([
+    prisma.card.count({ where: { ownerId: userId } }),
+    prisma.userCard.count({ where: { userId } }),
+    prisma.session.count({ where: { userId } }),
+    prisma.lecture.count({ where: { userId } }),
+    prisma.userSetting.count({ where: { userId } }),
+  ]);
+  return { cards, progress, sessions, lectures, settings };
+}
+
+// bob owns rows of his own first, so a refused import is observably rolled back instead
+// of trivially "unchanged".
+const bobSessionId = `ses-bob-${stamp}`;
+const bobSettingKey = `bob-key-${stamp}`;
+await prisma.session.create({
+  data: { id: bobSessionId, userId: bob.id, type: 'drill', startedAt: new Date(), seen: 0, correct: 0 },
+});
+await prisma.userSetting.create({
+  data: { id: `set-bob-${stamp}`, userId: bob.id, key: bobSettingKey, value: '"bob-only"' },
+});
+
+const aliceBefore = await ownedCounts(alice.id);
+const bobBefore = await ownedCounts(bob.id);
+const aliceAttemptsBefore = await prisma.attempt.count({ where: { sessionId } });
+
+// A v2 body that claims alice's card, session and lecture ids and her setting key.
+// Those ids are primary keys alice already owns, so the import cannot succeed: the first
+// batch hits the unique constraint and the whole transaction rolls back. A 200 here would
+// mean bob's import had overwritten rows whose ids belong to her.
+const crafted = {
+  app: 'lingualab',
+  version: 2,
+  exportedAt: new Date().toISOString(),
+  cards: [
+    {
+      id: cardId,
+      surface: `${surface}crafted`,
+      source: 'manual',
+      srs: { due: new Date().toISOString(), interval: 1, ease: 2.5, reps: 1, lapses: 0 },
+    },
+  ],
+  progress: [{ cardId, srs: { due: new Date().toISOString(), interval: 1, ease: 2.5, reps: 1, lapses: 0 } }],
+  sessions: [
+    { id: sessionId, type: 'drill', startedAt: new Date().toISOString(), metrics: { seen: 0, correct: 0 } },
+  ],
+  attempts: [
+    {
+      id: `att-craft-${stamp}`,
+      sessionId,
+      cardId,
+      surface: `${surface}crafted`,
+      typed: 'x',
+      correct: false,
+      revealed: false,
+      skipped: false,
+      charAccuracy: 0,
+      targetLen: 1,
+      elapsedMs: 10,
+      at: new Date().toISOString(),
+    },
+  ],
+  lectures: [
+    { id: lectureId, title: 'crafted', transcript: [{ start: 0, end: 1, text: 'crafted segment' }] },
+  ],
+  settings: [{ key: settingKey, value: 'crafted' }],
+};
+const craftedRes = await call(bob, '/api/backup', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(crafted),
+});
+check("bob's import that reuses alice's ids is refused", craftedRes.status >= 400, `status ${craftedRes.status}`);
+
+const aliceAfter = await ownedCounts(alice.id);
+check(
+  "bob's refused import leaves alice's rows untouched",
+  JSON.stringify(aliceAfter) === JSON.stringify(aliceBefore),
+  JSON.stringify(aliceAfter),
+);
+const bobAfter = await ownedCounts(bob.id);
+check(
+  "bob's refused import restores bob's own rows",
+  JSON.stringify(bobAfter) === JSON.stringify(bobBefore),
+  JSON.stringify(bobAfter),
+);
+
+const recycledCard = await prisma.card.findUnique({ where: { id: cardId }, select: { ownerId: true, surface: true } });
+check(
+  'the recycled card id still belongs to alice',
+  recycledCard?.ownerId === alice.id && recycledCard?.surface === surface,
+);
+const recycledSession = await prisma.session.findUnique({ where: { id: sessionId }, select: { userId: true } });
+const recycledLecture = await prisma.lecture.findUnique({ where: { id: lectureId }, select: { userId: true } });
+check(
+  'the recycled session and lecture ids still belong to alice',
+  recycledSession?.userId === alice.id && recycledLecture?.userId === alice.id,
+);
+check("no attempt was appended to alice's session", (await prisma.attempt.count({ where: { sessionId } })) === aliceAttemptsBefore);
+const hijackedSetting = await prisma.userSetting.findFirst({ where: { userId: bob.id, key: settingKey } });
+check("bob did not gain alice's setting key", hijackedSetting === null);
+
+// A well-formed import of bob's own rows must still work: this is the batched write path
+// (createMany per table) against the real SQLite copy, not a mock.
+const bobCardId = `card-bob-${stamp}`;
+const bobNewSessionId = `ses-bobnew-${stamp}`;
+const bobLectureId = `lec-bob-${stamp}`;
+const ownImport = {
+  app: 'lingualab',
+  version: 2,
+  exportedAt: new Date().toISOString(),
+  cards: [
+    {
+      id: bobCardId,
+      surface: `bobword${stamp}`,
+      translation: '鲍勃',
+      source: 'manual',
+      srs: { due: new Date().toISOString(), interval: 1, ease: 2.5, reps: 0, lapses: 0 },
+    },
+  ],
+  progress: [],
+  sessions: [
+    { id: bobNewSessionId, type: 'drill', startedAt: new Date().toISOString(), metrics: { seen: 3, correct: 2 } },
+  ],
+  attempts: [
+    {
+      id: `att-bob-${stamp}`,
+      sessionId: bobNewSessionId,
+      cardId: bobCardId,
+      surface: `bobword${stamp}`,
+      typed: 'x',
+      correct: true,
+      revealed: false,
+      skipped: false,
+      charAccuracy: 1,
+      targetLen: 1,
+      elapsedMs: 20,
+      at: new Date().toISOString(),
+    },
+  ],
+  lectures: [
+    { id: bobLectureId, title: `bob lecture ${stamp}`, transcript: [{ start: 0, end: 1, text: 'bob segment' }] },
+  ],
+  settings: [{ key: bobSettingKey, value: 'imported' }],
+};
+const ownRes = await call(bob, '/api/backup', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(ownImport),
+});
+check("bob's own import is accepted", ownRes.status === 200, `status ${ownRes.status}`);
+const importedCard = await prisma.card.findUnique({ where: { id: bobCardId }, select: { ownerId: true } });
+const importedLecture = await prisma.lecture.findUnique({
+  where: { id: bobLectureId },
+  include: { segments: true },
+});
+check(
+  'the imported rows land under bob',
+  importedCard?.ownerId === bob.id && importedLecture?.segments.length === 1,
+);
+check("a successful import still leaves alice's rows untouched", JSON.stringify(await ownedCounts(alice.id)) === JSON.stringify(aliceBefore));
+
 // ---- review counters ----
 const since = encodeURIComponent(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
 const bobReview = await readJson(await call(bob, `/api/review/today?since=${since}`));
