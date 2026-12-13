@@ -27,6 +27,9 @@ function trustProxy(): boolean {
   return v === '1' || v === 'true' || v === 'yes';
 }
 
+/** Returned by clientIp when no real client address is available. */
+export const UNKNOWN_IP = 'unknown';
+
 /** The caller's address, used as a rate-limit key. */
 export function clientIp(req: { headers: Headers; ip?: string }): string {
   if (trustProxy()) {
@@ -34,5 +37,5 @@ export function clientIp(req: { headers: Headers; ip?: string }): string {
     if (first) return first;
   }
   // Direct connection: use whatever address the runtime exposes.
-  return req.ip?.trim() || 'unknown';
+  return req.ip?.trim() || UNKNOWN_IP;
 }

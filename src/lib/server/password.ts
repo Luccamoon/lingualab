@@ -1,12 +1,12 @@
 // Password hashing, session tokens and input rules. Server-only; node:crypto only.
-import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
-import { promisify } from 'node:util';
+// The hashing primitives live in password-hash.mjs so the app and scripts/reset-password.mjs
+// cannot drift apart.
+import { createHash, randomBytes } from 'node:crypto';
+import { MIN_PASSWORD_LEN, hashPassword, verifyPassword } from './password-hash.mjs';
 
-const scrypt = promisify(scryptCb);
-const KEY_LEN = 64;
+export { MIN_PASSWORD_LEN, hashPassword, verifyPassword };
 
 export const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
-export const MIN_PASSWORD_LEN = 8;
 
 export function normalizeUsername(raw: string): string {
   return raw.trim().toLowerCase();
@@ -24,20 +24,6 @@ export function validatePassword(raw: string): string | null {
   return typeof raw === 'string' && raw.length >= MIN_PASSWORD_LEN
     ? null
     : `Password must be at least ${MIN_PASSWORD_LEN} characters.`;
-}
-
-export async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16);
-  const key = (await scrypt(password, salt, KEY_LEN)) as Buffer;
-  return `scrypt$${salt.toString('hex')}$${key.toString('hex')}`;
-}
-
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  const [scheme, saltHex, keyHex] = stored.split('$');
-  if (scheme !== 'scrypt' || !saltHex || !keyHex) return false;
-  const key = (await scrypt(password, Buffer.from(saltHex, 'hex'), KEY_LEN)) as Buffer;
-  const expected = Buffer.from(keyHex, 'hex');
-  return key.length === expected.length && timingSafeEqual(key, expected);
 }
 
 /** 32 random bytes, URL-safe. Only its SHA-256 is ever stored. */

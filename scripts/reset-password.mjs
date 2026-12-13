@@ -1,21 +1,19 @@
 // scripts/reset-password.mjs
 // Usage: node scripts/reset-password.mjs <username> <new-password>
 import { PrismaClient } from '@prisma/client';
-import { randomBytes, scrypt as scryptCb } from 'node:crypto';
-import { promisify } from 'node:util';
+import { MIN_PASSWORD_LEN, hashPassword } from '../src/lib/server/password-hash.mjs';
 
-const scrypt = promisify(scryptCb);
 const prisma = new PrismaClient();
 
 const [username, password] = process.argv.slice(2);
-if (!username || !password || password.length < 8) {
-  console.error('Usage: node scripts/reset-password.mjs <username> <new-password> (8+ characters)');
+if (!username || !password || password.length < MIN_PASSWORD_LEN) {
+  console.error(
+    `Usage: node scripts/reset-password.mjs <username> <new-password> (${MIN_PASSWORD_LEN}+ characters)`,
+  );
   process.exit(1);
 }
 
-const salt = randomBytes(16);
-const key = await scrypt(password, salt, 64);
-const passwordHash = `scrypt$${salt.toString('hex')}$${key.toString('hex')}`;
+const passwordHash = await hashPassword(password);
 
 const user = await prisma.user.update({
   where: { username: username.trim().toLowerCase() },

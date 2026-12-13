@@ -6,13 +6,16 @@ import { createSession, pruneExpiredSessions } from '@/lib/server/auth';
 import { setSessionCookie } from '@/lib/server/http';
 import { Prisma } from '@prisma/client';
 import { LEGACY_OWNER_ID, claimLegacyDataInTx } from '@/lib/server/claim';
-import { allow, clientIp } from '@/lib/server/ratelimit';
+import { UNKNOWN_IP, allow, clientIp } from '@/lib/server/ratelimit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
-  if (!allow(`register:${clientIp(req)}`, 5, 60 * 60 * 1000)) {
+  // The address bucket only applies when a real client address is available. With a
+  // shared 'unknown' key it would cap registrations for everyone at once.
+  const ip = clientIp(req);
+  if (ip !== UNKNOWN_IP && !allow(`register:${ip}`, 5, 60 * 60 * 1000)) {
     return NextResponse.json({ error: 'Too many registrations from this address.' }, { status: 429 });
   }
 

@@ -3,7 +3,7 @@ import { prisma } from '@/lib/server/prisma';
 import { hashPassword, normalizeUsername, verifyPassword } from '@/lib/server/password';
 import { createSession } from '@/lib/server/auth';
 import { setSessionCookie } from '@/lib/server/http';
-import { allow, clientIp } from '@/lib/server/ratelimit';
+import { UNKNOWN_IP, allow, clientIp } from '@/lib/server/ratelimit';
 
 // A well-formed hash of a password nobody can sign in with. Verifying against it
 // costs the same as verifying a real account, so a username that does not exist
@@ -25,7 +25,10 @@ export async function POST(req: NextRequest) {
 
   // Two buckets: one per address, one per username. A spoofed or unavailable
   // address must not hand an attacker unlimited attempts against one account.
-  const ipAllowed = allow(`login:ip:${clientIp(req)}`, 10, 15 * 60 * 1000);
+  // The address bucket is skipped when no real address is available: a shared
+  // 'unknown' key would let one client lock every account out of signing in.
+  const ip = clientIp(req);
+  const ipAllowed = ip === UNKNOWN_IP || allow(`login:ip:${ip}`, 10, 15 * 60 * 1000);
   const userAllowed = allow(`login:user:${username}`, 10, 15 * 60 * 1000);
   if (!ipAllowed || !userAllowed) {
     return NextResponse.json({ error: 'Too many sign-in attempts. Try again later.' }, { status: 429 });
