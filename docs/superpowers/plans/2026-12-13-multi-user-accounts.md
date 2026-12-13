@@ -3307,6 +3307,55 @@ git add src/lib/server/quota.ts tests/quota.test.ts tests/auth-routes.test.ts sr
 git commit -m "feat(quota): daily AI and transcription allowance per user"
 ~~~
 
+- [ ] **Step 10: 评审后修复（人工裁决）**
+
+评审结论：规格合规、Approved，无 Critical/Important。人工裁决现在修两条 Minor：
+
+**10a. `/api/ai` 的计费失败要返回 JSON 500**
+
+现在 `consumeQuota` 在 `try` 之外，计数器写失败（例如 SQLite `database is locked`）会从 `POST` 抛出，Next 返回非 JSON 的 500，前端 `await res.json()` 拿到的是解析错误而不是提示。`/api/transcribe` 没有这个缺口（计费在 `try` 里，错误经 `fail(err)` 变成 JSON 500）。把计费包进自己的 `try/catch`，「先计费、再调用付费接口」的顺序保持不变：
+
+~~~ts
+  // Charge last, immediately before the paid call: a provider error must not give
+  // the caller a free retry.
+  let quota;
+  try {
+    quota = await consumeQuota(auth.id, 'ai', resolveDay(req.headers.get('x-lingualab-day')));
+  } catch (err) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+  }
+  if (!quota.allowed) {
+    return NextResponse.json(
+      {
+        error: `Daily AI limit reached (${quota.limit} per day). Try again tomorrow.`,
+        remaining: 0,
+        limit: quota.limit,
+      },
+      { status: 429 },
+    );
+  }
+~~~
+
+**10b. 用路由级测试钉住「400 与 503 不扣额度」**
+
+在 `tests/auth-routes.test.ts` 里加一个 `/api/ai` 分组。该文件已有 `signIn()`、`makeRequest()`、带 `aiUsage` 的 Prisma 替身和 `prismaMocks` 重置列表；新增 `vi.mock('@/lib/server/provider', …)`（提供 `getProvider`、`extractJson`、`ProviderConfigError`；`ChatMessage` 是类型，运行时不需要），导入 `@/app/api/ai/route`，把两个 `aiUsage` mock 加进 `prismaMocks` 重置列表，并在 `beforeEach` 里给默认值（`findUnique` → `null`、`upsert` → `{}`），保证现有转写用例继续通过。然后断言：
+
+- 未知 action → 400，且 `aiUsage.upsert` 未被调用；
+- `reading-annotate` 缺 `text` → 400，且 `upsert` 未被调用；
+- `speaking-extract` 缺 `messages` → 400，且 `upsert` 未被调用；
+- `getProvider()` 抛 `ProviderConfigError` → 503，且 `upsert` 未被调用；
+- 正常请求 → 200，且 `upsert` 被调用一次；
+- 计数已到上限 → 429，响应体 `{ error, remaining: 0, limit: 20 }`，且 `upsert` 未被调用。
+
+每条「不扣额度」的断言都要做「改坏—跑—变红—改回」实验：把计费挪到必填校验与 `getProvider()` 之前，逐条确认上面的 400/503 用例变红，再改回。把每次实验的输出写进报告。
+
+Expected: tsc 0 错误；vitest 18 个文件全过。提交：
+
+~~~bash
+git add src/app/api/ai/route.ts tests/auth-routes.test.ts
+git commit -m "fix(quota): return JSON on counter failure and pin the no-charge ordering"
+~~~
+
 ---
 
 
