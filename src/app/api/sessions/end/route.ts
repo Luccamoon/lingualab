@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/server/prisma';
+import { authOr401 } from '@/lib/server/http';
 import { toAttempt, toSession } from '@/lib/server/mappers';
 import { aggregate } from '@/lib/typing';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
+  const auth = await authOr401(req);
+  if (auth instanceof NextResponse) return auth;
   const { sessionId } = (await req.json()) as { sessionId: string };
-  const row = await prisma.session.findUnique({ where: { id: sessionId } });
+  const row = await prisma.session.findFirst({ where: { id: sessionId, userId: auth.id } });
   if (!row) return NextResponse.json({ error: 'session not found' }, { status: 404 });
   const attempts = (await prisma.attempt.findMany({ where: { sessionId } })).map(toAttempt);
 
