@@ -3368,6 +3368,8 @@ git commit -m "fix(quota): return JSON on counter failure and pin the no-charge 
 - Modify: `src/components/Shell.tsx`
 - Modify: `src/components/Layout.tsx`
 - Modify: `src/lib/i18n.tsx`
+- Modify: `src/components/Toast.tsx`（toast 渲染走 `t()`）
+- Modify: `src/modules/dictation/DictationPage.tsx`（两处 `{error}` 渲染走 `t()`）
 - Modify: `public/sw.js`
 
 **Interfaces:**
@@ -3785,6 +3787,33 @@ export function Layout({ tab, onTab, children, username, onLogout }: Props) {
   'Already registered? Sign in': '已有账号？去登录',
 ~~~
 
+再补四条服务端文案（Task 9 与 Task 10 评审留下的待办：删除内置词卡时的 403、额度用尽时的 429 之前只有英文），加在同一个 `// Accounts` 段后面：
+
+~~~ts
+  // Server messages shown in toasts
+  'Built-in deck cards are read-only.': '内置词卡的卡片是只读的。',
+  'Built-in deck cards cannot be deleted.': '内置词卡的卡片不能删除。',
+  'Daily AI limit reached (20 per day). Try again tomorrow.': '今天的 AI 额度已用完（每天 20 次），明天再试。',
+  'Daily transcription limit reached (5 per day). Try again tomorrow.': '今天的转写额度已用完（每天 5 次），明天再试。',
+~~~
+
+`ZH` 按英文原文查表，所以这四条必须与 `src/app/api/cards/route.ts`、`src/app/api/ai/route.ts`、`src/app/api/transcribe/route.ts` 返回的 `error` 字符串逐字一致；后两条带额度数字，改 `AI_DAILY_LIMIT` / `TRANSCRIBE_DAILY_LIMIT` 时要同步改这里。
+
+然后让展示服务端文案的地方走双语：
+
+第一处，`src/components/Toast.tsx`：`ToastHost` 在 `Shell.tsx` 里位于 `LangProvider` 内部，可以直接用 `useI18n()`。注意渲染循环里的变量已经叫 `t`（`items.map((t) => …)`），所以按 `Layout.tsx` 的写法把翻译函数改名成 `tr`，只改渲染消息那一行：
+
+~~~tsx
+export function ToastHost() {
+  const { t: tr } = useI18n();
+  ...
+          <span className="flex-1">{tr(t.message)}</span>
+~~~
+
+`toast()` 本身保持纯函数、不碰 context；`ZH` 里没有的键会原样回退到英文，所以带动态内容的消息不受影响。Step 3/4 改 `Shell.tsx` 时，`ToastHost` 必须仍然渲染在 `LangProvider` 内部。
+
+第二处，`src/modules/dictation/DictationPage.tsx`：转写表单的错误不走 toast，而是 `setError(...)` 之后直接渲染。两处渲染（`LectureList` 的 `{error}` 与 `TranscribeForm` 的 `{error}`）都改成 `{t(error)}`——这两个组件都已经调用了 `useI18n()`，不需要新增 hook。
+
 - [ ] **Step 7: 升级 Service Worker**
 
 `public/sw.js` 三处改动。
@@ -3886,7 +3915,7 @@ Expected: `apiCached` 是空数组，`queued` 是 0。
 - [ ] **Step 10: 提交**
 
 ~~~bash
-git add src/components/AuthForm.tsx src/components/AuthGate.tsx src/components/Shell.tsx src/components/Layout.tsx src/db/client.ts src/lib/i18n.tsx public/sw.js
+git add src/components/AuthForm.tsx src/components/AuthGate.tsx src/components/Shell.tsx src/components/Layout.tsx src/components/Toast.tsx src/modules/dictation/DictationPage.tsx src/db/client.ts src/lib/i18n.tsx public/sw.js
 git commit -m "feat(ui): sign-in gate, sign-out and per-account cache clearing"
 ~~~
 
