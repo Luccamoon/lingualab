@@ -22,3 +22,7 @@ prisma/verify.db-journal
 
 # isolated worktrees
 .worktrees/
+
+# multi-user migration artefacts
+prisma/migration-snapshot.json
+prisma/*.bak

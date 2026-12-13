@@ -8,28 +8,78 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model User {
+  id           String   @id
+  username     String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+
+  authSessions AuthSession[]
+  progress     UserCard[]
+  cards        Card[]
+  sessions     Session[]
+  lectures     Lecture[]
+  settings     UserSetting[]
+  aiUsage      AiUsage[]
+}
+
+model AuthSession {
+  id        String   @id
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model AiUsage {
+  userId String
+  day    String
+  kind   String
+  count  Int    @default(0)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, day, kind])
+}
+
 model Card {
-  id         String    @id
-  surface    String
+  id          String  @id
+  surface     String
   translation String?
-  phonetic   String?
-  audioUrl   String?
-  context    String?
-  source     String
-  due        DateTime
-  interval   Int
-  ease       Float
-  reps       Int
-  lapses     Int
-  lastReview DateTime?
-  firstReview DateTime?
+  phonetic    String?
+  audioUrl    String?
+  context     String?
+  source      String
+  ownerId     String?
+  owner       User?     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  progress    UserCard[]
 
   @@index([source])
-  @@index([due])
+  @@index([ownerId])
+}
+
+model UserCard {
+  userId      String
+  cardId      String
+  due         DateTime
+  interval    Int
+  ease        Float
+  reps        Int
+  lapses      Int
+  lastReview  DateTime?
+  firstReview DateTime?
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  card Card @relation(fields: [cardId], references: [id], onDelete: Cascade)
+
+  @@id([userId, cardId])
+  @@index([userId, due])
 }
 
 model Session {
   id        String    @id
+  userId    String
   type      String
   startedAt DateTime
   endedAt   DateTime?
@@ -37,9 +87,10 @@ model Session {
   accuracy  Int?
   seen      Int
   correct   Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([startedAt])
-  @@index([type])
+  @@index([userId, startedAt])
+  @@index([userId, type])
 }
 
 model Attempt {
@@ -61,10 +112,14 @@ model Attempt {
 
 model Lecture {
   id        String    @id
+  userId    String
   title     String
   audioUrl  String?
   createdAt DateTime
   segments  Segment[]
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
 
 model Segment {
@@ -79,7 +134,13 @@ model Segment {
   @@index([lectureId])
 }
 
-model Setting {
-  key   String @id
-  value String
+model UserSetting {
+  id     String @id
+  userId String
+  key    String
+  value  String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@index([userId])
 }
