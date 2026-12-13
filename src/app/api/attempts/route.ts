@@ -22,7 +22,9 @@ export async function GET(req: NextRequest) {
   }
 
   const rows = await prisma.attempt.findMany({
-    where: { sessionId: sessionId ?? { in: ownIds } },
+    // `||`, not `??`: an empty `?sessionId=` must fall back to the caller's own
+    // sessions, otherwise the query matches every attempt stored with ''.
+    where: { sessionId: sessionId || { in: ownIds } },
     orderBy: { at: 'asc' },
   });
   return NextResponse.json(rows.map(toAttempt));
