@@ -39,6 +39,32 @@ export function evaluateQuota(count: number, limit: number): { allowed: boolean;
 }
 
 /**
+ * Read-only check: what the caller has left today. Nothing is written, so a call
+ * that fails afterwards costs the user nothing.
+ */
+export async function peekQuota(
+  userId: string,
+  kind: QuotaKind,
+  day: string,
+): Promise<{ allowed: boolean; remaining: number; limit: number }> {
+  const limit = limitFor(kind);
+  const row = await prisma.aiUsage.findUnique({ where: { userId_day_kind: { userId, day, kind } } });
+  return { ...evaluateQuota(row?.count ?? 0, limit), limit };
+}
+
+/**
+ * Record one call that already happened. Never refuses: the work is done, so the
+ * counter must move even if a concurrent request took the last slot meanwhile.
+ */
+export async function chargeQuota(userId: string, kind: QuotaKind, day: string): Promise<void> {
+  await prisma.aiUsage.upsert({
+    where: { userId_day_kind: { userId, day, kind } },
+    update: { count: { increment: 1 } },
+    create: { userId, day, kind, count: 1 },
+  });
+}
+
+/**
  * Charge one call against the user's daily allowance. The count is written
  * before the expensive call runs, so a failing provider cannot be retried for free.
  * Two requests racing for the last slot can both be charged; SQLite serialises

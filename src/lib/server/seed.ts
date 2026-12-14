@@ -54,17 +54,23 @@ async function runSeed(): Promise<void> {
   }
 }
 
-let inFlight: Promise<void> | null = null;
+let seedRun: Promise<void> | null = null;
 
 /**
  * Seed built-in decks incrementally: insert only entries that are missing, so
  * deck expansions reach existing installs without touching any existing card
- * or its review progress. Concurrent callers share one run, which keeps
- * simultaneous first-boot requests from inserting the same ids twice.
+ * or its review progress.
+ *
+ * The successful run is cached for the life of the process. Every card listing
+ * used to re-read the whole Card table just to find nothing missing, and one
+ * page boot fires several of those at once. Concurrent callers share one run,
+ * which also keeps simultaneous first-boot requests from inserting the same ids
+ * twice, and a failed run is dropped so the next request retries it.
  */
 export function ensureSeeded(): Promise<void> {
-  inFlight ??= runSeed().finally(() => {
-    inFlight = null;
+  seedRun ??= runSeed().catch((err: unknown) => {
+    seedRun = null;
+    throw err;
   });
-  return inFlight;
+  return seedRun;
 }

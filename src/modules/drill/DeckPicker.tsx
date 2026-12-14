@@ -1,7 +1,7 @@
 'use client';
 
 import { useApiQuery } from '../../lib/useApiQuery';
-import { fetchCards } from '../../db/client';
+import { fetchDeckCounts } from '../../db/client';
 import { Skeleton } from '../../components/Skeleton';
 import { useI18n, Bi } from '../../lib/i18n';
 import type { CardSource } from '../../types';
@@ -20,12 +20,7 @@ interface Props {
 
 export function DeckPicker({ onPick }: Props) {
   const { t } = useI18n();
-  const { data: counts } = useApiQuery(async () => {
-    const all = await fetchCards();
-    const map: Record<string, number> = {};
-    for (const c of all) map[c.source] = (map[c.source] ?? 0) + 1;
-    return map;
-  }, []);
+  const { data: counts } = useApiQuery(() => fetchDeckCounts(), []);
 
   return (
     <div className="space-y-6">

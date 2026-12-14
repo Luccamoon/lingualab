@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { prisma } from '@/lib/server/prisma';
 import { newId } from '@/lib/id';
 import { hashPassword, normalizeUsername, validatePassword, validateUsername } from '@/lib/server/password';
@@ -10,6 +11,37 @@ import { UNKNOWN_IP, allow, clientIp } from '@/lib/server/ratelimit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+/** Constant-time comparison, so a wrong invite code cannot be guessed from timing. */
+function sameSecret(given: string, expected: string): boolean {
+  const a = createHash('sha256').update(given).digest();
+  const b = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
+/**
+ * Who may create an account.
+ *
+ *   REGISTRATION_OPEN=1         anyone may sign up (still metered)
+ *   REGISTRATION_CODE=<secret>  an invite code is required
+ *   neither                     closed, until the install has its first account
+ *
+ * Open sign-up is what turns the daily AI and transcription allowance into a farm:
+ * twenty accounts an hour is twenty times the quota, on the operator's key. An
+ * install with no account yet still bootstraps itself, so a fresh deployment is
+ * never locked out of its own data.
+ */
+async function refuseClosedRegistration(code: unknown): Promise<NextResponse | null> {
+  if (process.env.REGISTRATION_OPEN?.trim() === '1') return null;
+  const invite = process.env.REGISTRATION_CODE?.trim() ?? '';
+  const realUsers = await prisma.user.count({ where: { id: { not: LEGACY_OWNER_ID } } });
+  if (realUsers === 0) return null;
+  if (!invite) return NextResponse.json({ error: 'Registration is closed.' }, { status: 403 });
+  if (typeof code !== 'string' || !sameSecret(code, invite)) {
+    return NextResponse.json({ error: 'A valid invite code is required.' }, { status: 403 });
+  }
+  return null;
+}
 
 export async function POST(req: NextRequest) {
   // Without a real client address the per-address bucket has nothing to key on. That is
@@ -25,7 +57,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Too many registrations from this address.' }, { status: 429 });
   }
 
-  const body = (await req.json().catch(() => ({}))) as { username?: string; password?: string };
+  const body = (await req.json().catch(() => ({}))) as {
+    username?: string;
+    password?: string;
+    code?: string;
+  };
+  const closed = await refuseClosedRegistration(body.code);
+  if (closed) return closed;
   const usernameError = validateUsername(body.username ?? '');
   if (usernameError) return NextResponse.json({ error: usernameError }, { status: 400 });
   const passwordError = validatePassword(body.password ?? '');

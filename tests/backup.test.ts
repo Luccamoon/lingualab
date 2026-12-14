@@ -124,6 +124,15 @@ describe('validateBackup', () => {
     b.progress[0].srs.ease = 'high' as unknown as number;
     expect(() => validateBackup(b)).toThrow(/invalid progress/);
   });
+
+  it('rejects malformed sessions, attempts, lectures and settings', () => {
+    const withTable = (table: string, rows: unknown[]) =>
+      validateBackup({ ...validBackup(), [table]: rows } as unknown);
+    expect(() => withTable('sessions', [{ id: 's-1' }])).toThrow(/invalid session/);
+    expect(() => withTable('attempts', [{ id: 'a-1' }])).toThrow(/invalid attempt/);
+    expect(() => withTable('lectures', [{ id: 'l-1', title: 'L' }])).toThrow(/invalid lecture/);
+    expect(() => withTable('settings', [{}])).toThrow(/invalid setting/);
+  });
 });
 
 /** The import body is JSON, so these are plain objects rather than typed rows. */
@@ -170,6 +179,22 @@ function attemptRow(id: string, sessionId: string): Record<string, unknown> {
     elapsedMs: 900,
     at: '2026-12-11T12:00:00.000Z',
   };
+}
+
+function rawRequest(body: string): NextRequest {
+  return new NextRequest(new URL('/api/backup', 'http://localhost'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+  });
+}
+
+function declaredRequest(body: unknown, contentLength: number): NextRequest {
+  return new NextRequest(new URL('/api/backup', 'http://localhost'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'content-length': String(contentLength) },
+    body: JSON.stringify(body),
+  });
 }
 
 function importRequest(body: unknown): NextRequest {
@@ -274,5 +299,59 @@ describe('POST /api/backup import limits', () => {
     // The wipe is still scoped to the caller.
     expect(cardDeleteMany).toHaveBeenCalledWith({ where: { ownerId: 'u1' } });
     expect(sessionDeleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
+  });
+});
+
+// P0: the body used to be buffered whole with no byte cap, and validateBackup was
+// never called, so a hand-edited file failed inside the transaction with a 500.
+describe('POST /api/backup body validation', () => {
+  it('refuses a body that is not JSON', async () => {
+    const res = await backupRoute.POST(rawRequest('{ not json'));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Backup is not valid JSON.' });
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses a declared body over the byte cap without opening a transaction', async () => {
+    const res = await backupRoute.POST(declaredRequest(importBody(), 17 * 1024 * 1024));
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: 'Backup is too large to import.' });
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses a malformed table with 400 instead of failing mid-transaction', async () => {
+    const res = await backupRoute.POST(importRequest(importBody({ attempts: [{ id: 'a-1' }] })));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Backup contains an invalid attempt entry.' });
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('drops the audio link, which the backup can neither restore nor be trusted with', async () => {
+    const res = await backupRoute.POST(
+      importRequest(
+        importBody({
+          lectures: [
+            {
+              id: 'lec-1',
+              title: 'Lecture',
+              audioUrl: '/api/audio/someone-elses.mp3',
+              transcript: [{ start: 0, end: 1, text: 'hi' }],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(res.status).toBe(200);
+    expect(lectureCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ id: 'lec-1', userId: 'u1', audioUrl: null }),
+      }),
+    );
+  });
+
+  it('refuses a foreign file before touching the database', async () => {
+    const res = await backupRoute.POST(importRequest({ app: 'other', version: 2 }));
+    expect(res.status).toBe(400);
+    expect(transaction).not.toHaveBeenCalled();
   });
 });

@@ -21,7 +21,11 @@ export function setSessionCookie(
   token: string,
   expiresAt: Date,
 ): void {
-  const https = req.headers.get('x-forwarded-proto') === 'https' || req.nextUrl.protocol === 'https:';
+  // A proxy chain appends, so only the first value is the client's protocol.
+  // The header can only ever turn Secure on: a spoofed "http" never strips it,
+  // because the check looks for "https" and otherwise trusts the request itself.
+  const forwarded = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const https = forwarded === 'https' || req.nextUrl.protocol === 'https:';
   res.cookies.set(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'lax',

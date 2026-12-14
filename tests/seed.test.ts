@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { seedCardId } from '../src/lib/id';
 
 const findMany = vi.fn();
@@ -12,8 +12,6 @@ vi.mock('../src/lib/server/prisma', () => ({
     },
   },
 }));
-
-import { ensureSeeded } from '../src/lib/server/seed';
 
 describe('seedCardId', () => {
   it('depends only on deck and word, never on position', () => {
@@ -35,6 +33,16 @@ describe('seedCardId', () => {
 });
 
 describe('ensureSeeded', () => {
+  let ensureSeeded: () => Promise<void>;
+
+  beforeEach(async () => {
+    // The seed run is cached per module instance, so every case needs a fresh one.
+    vi.resetModules();
+    findMany.mockReset();
+    createMany.mockReset();
+    ({ ensureSeeded } = await import('../src/lib/server/seed'));
+  });
+
   it('inserts content columns only, never scheduling columns', async () => {
     findMany.mockResolvedValue([]);
     createMany.mockResolvedValue({ count: 0 });
@@ -50,5 +58,31 @@ describe('ensureSeeded', () => {
       expect(row).not.toHaveProperty('lapses');
       expect(row).not.toHaveProperty('lastReview');
     }
+  });
+
+  it('reads the card table once per process, not once per request', async () => {
+    findMany.mockResolvedValue([]);
+    createMany.mockResolvedValue({ count: 0 });
+    await ensureSeeded();
+    await ensureSeeded();
+    await ensureSeeded();
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(createMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one run between concurrent callers', async () => {
+    findMany.mockResolvedValue([]);
+    createMany.mockResolvedValue({ count: 0 });
+    await Promise.all([ensureSeeded(), ensureSeeded(), ensureSeeded()]);
+    expect(findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries after a failed run instead of caching the rejection', async () => {
+    findMany.mockRejectedValueOnce(new Error('database is locked'));
+    await expect(ensureSeeded()).rejects.toThrow('database is locked');
+    findMany.mockResolvedValue([]);
+    createMany.mockResolvedValue({ count: 0 });
+    await ensureSeeded();
+    expect(findMany).toHaveBeenCalledTimes(2);
   });
 });

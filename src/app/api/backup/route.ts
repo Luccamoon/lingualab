@@ -3,7 +3,7 @@ import { prisma } from '@/lib/server/prisma';
 import { authOr401 } from '@/lib/server/http';
 import { toCard, toSession, toAttempt, toLecture, toSetting } from '@/lib/server/mappers';
 import { newId } from '@/lib/id';
-import type { Backup, BackupProgress } from '@/db/backup';
+import { validateBackup, type Backup, type BackupProgress } from '@/lib/backup-validate';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -65,13 +65,56 @@ export async function GET(req: NextRequest) {
 /** Rows per table one import may carry. Above these the body is refused as abusive. */
 const IMPORT_CAPS = { cards: 5000, sessions: 5000, attempts: 50000, lectures: 500, settings: 500 } as const;
 
+/** The whole JSON body one import may carry; the row caps above bound a legal file. */
+const MAX_BACKUP_BYTES = 16 * 1024 * 1024;
+
+class BodyTooLargeError extends Error {}
+
+/** Read and parse the body without buffering more than the cap. */
+async function readCappedJson(req: NextRequest, max: number): Promise<unknown> {
+  const declared = Number(req.headers.get('content-length') ?? 0);
+  if (declared > max) throw new BodyTooLargeError();
+  if (!req.body) throw new Error('empty body');
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      throw new BodyTooLargeError();
+    }
+    chunks.push(value);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
 export async function POST(req: NextRequest) {
   const auth = await authOr401(req);
   if (auth instanceof NextResponse) return auth;
 
-  const backup = (await req.json()) as Backup;
-  if (backup.app !== 'lingualab' || backup.version !== 2) {
-    return NextResponse.json({ error: 'not a valid LinguaLab v2 backup' }, { status: 400 });
+  let payload: unknown;
+  try {
+    payload = await readCappedJson(req, MAX_BACKUP_BYTES);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      return NextResponse.json({ error: 'Backup is too large to import.' }, { status: 413 });
+    }
+    return NextResponse.json({ error: 'Backup is not valid JSON.' }, { status: 400 });
+  }
+
+  // Structure is checked before anything is written, so a hand-edited file answers 400
+  // instead of failing halfway through the transaction with an opaque 500.
+  let backup: Backup;
+  try {
+    backup = validateBackup(payload);
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Invalid backup.' },
+      { status: 400 },
+    );
   }
   // Reject an oversized body before the transaction opens, so a legal-looking but huge
   // file fails with a 400 instead of an opaque 500 halfway through the writes.
@@ -172,7 +215,12 @@ export async function POST(req: NextRequest) {
             id: lec.id,
             userId: auth.id,
             title: lec.title,
-            audioUrl: lec.audioUrl ?? null,
+            // Never trust the incoming link: the backup carries no audio, so the file
+            // may be missing on this machine, and the audio route decides ownership by
+            // asking whether one of the caller's lectures points at the file name. An
+            // imported link could therefore read another user's upload. Dropping it
+            // keeps the player on its speech fallback instead of a 404.
+            audioUrl: null,
             createdAt: new Date(),
           },
         });

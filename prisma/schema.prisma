@@ -120,6 +120,8 @@ model Lecture {
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+  // The audio route looks a lecture up by (userId, audioUrl) on every request.
+  @@index([userId, audioUrl])
 }
 
 model Segment {

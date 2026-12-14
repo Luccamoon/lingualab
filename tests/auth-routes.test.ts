@@ -15,6 +15,7 @@ const attemptCreate = vi.fn();
 const userCardFindMany = vi.fn();
 const userCardCount = vi.fn();
 const userFindUnique = vi.fn();
+const userCount = vi.fn();
 
 // Lectures and the audio files they reference.
 const lectureFindMany = vi.fn();
@@ -22,6 +23,7 @@ const lectureFindFirst = vi.fn();
 const lectureCreate = vi.fn();
 const lectureUpdate = vi.fn();
 const lectureDelete = vi.fn();
+const cardGroupBy = vi.fn();
 
 // The daily AI allowance counter (AiUsage), shared by /api/ai and /api/transcribe.
 const aiUsageFindUnique = vi.fn();
@@ -36,6 +38,7 @@ const unlink = vi.fn();
 // The transcription service would call Whisper / yt-dlp: stubbed out.
 const transcribeBuffer = vi.fn();
 const transcribeYouTube = vi.fn();
+const youtubeToolsAvailable = vi.fn();
 
 vi.mock('@/lib/server/prisma', () => ({
   prisma: {
@@ -56,6 +59,7 @@ vi.mock('@/lib/server/prisma', () => ({
     // Task 11: registration and sign-in look the account up by username.
     user: {
       findUnique: (...args: unknown[]) => userFindUnique(...args),
+      count: (...args: unknown[]) => userCount(...args),
     },
     // Task 10: both metered routes charge the daily allowance before the paid call.
     aiUsage: {
@@ -69,8 +73,13 @@ vi.mock('@/lib/server/prisma', () => ({
       update: (...args: unknown[]) => lectureUpdate(...args),
       delete: (...args: unknown[]) => lectureDelete(...args),
     },
+    card: {
+      groupBy: (...args: unknown[]) => cardGroupBy(...args),
+    },
   },
 }));
+
+vi.mock('@/lib/server/seed', () => ({ ensureSeeded: async () => {} }));
 
 const authOr401 = vi.fn();
 const setSessionCookie = vi.fn();
@@ -95,6 +104,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 vi.mock('@/lib/server/transcribe', () => ({
   transcribeBuffer: (...args: unknown[]) => transcribeBuffer(...args),
   transcribeYouTube: (...args: unknown[]) => transcribeYouTube(...args),
+  youtubeToolsAvailable: (...args: unknown[]) => youtubeToolsAvailable(...args),
   TranscribeError: class TranscribeError extends Error {},
 }));
 
@@ -115,6 +125,7 @@ import * as reviewTodayRoute from '@/app/api/review/today/route';
 import * as lecturesRoute from '@/app/api/lectures/route';
 import * as audioRoute from '@/app/api/audio/[name]/route';
 import * as transcribeRoute from '@/app/api/transcribe/route';
+import * as decksRoute from '@/app/api/cards/decks/route';
 import * as aiRoute from '@/app/api/ai/route';
 import * as registerRoute from '@/app/api/auth/register/route';
 import * as loginRoute from '@/app/api/auth/login/route';
@@ -138,6 +149,7 @@ const prismaMocks = [
   aiUsageFindUnique,
   aiUsageUpsert,
   userFindUnique,
+  userCount,
 ];
 
 const fsMocks = [readFile, writeFile, mkdir, unlink];
@@ -382,6 +394,8 @@ beforeEach(() => {
   // A fresh day is free, so both metered routes proceed unless a case says otherwise.
   aiUsageFindUnique.mockResolvedValue(null);
   aiUsageUpsert.mockResolvedValue({});
+  // An install that already has an account, which is what the registration gate checks.
+  userCount.mockResolvedValue(1);
   for (const mock of fsMocks) mock.mockReset();
   authOr401.mockReset();
   installPrismaFakes();
@@ -391,6 +405,7 @@ beforeEach(() => {
   unlink.mockResolvedValue(undefined);
   transcribeBuffer.mockResolvedValue([{ start: 0, end: 1, text: 'hello' }]);
   transcribeYouTube.mockResolvedValue([{ start: 0, end: 1, text: 'hello' }]);
+  youtubeToolsAvailable.mockResolvedValue(true);
 });
 
 describe('route authorization', () => {
@@ -689,6 +704,8 @@ describe('auth endpoints with no client address', () => {
 
   it('meters registration through the global bucket', async () => {
     vi.stubEnv('TRUST_PROXY', '');
+    // The gate is not what these cases measure: sign-up is opened explicitly.
+    vi.stubEnv('REGISTRATION_OPEN', '1');
     // Twenty an hour is the whole fallback allowance: the first twenty are answered by
     // the input rules, the twenty-first by the limiter.
     for (let i = 1; i <= 20; i += 1) {
@@ -702,6 +719,7 @@ describe('auth endpoints with no client address', () => {
 
   it('still meters a known address by its own bucket', async () => {
     vi.stubEnv('TRUST_PROXY', '1');
+    vi.stubEnv('REGISTRATION_OPEN', '1');
     // The global bucket is spent by the case above; a real address gets its own key and
     // must not inherit that.
     const res = await registerRoute.POST(authRequest(REGISTER, { 'x-forwarded-for': '203.0.113.9' }));
@@ -744,5 +762,294 @@ describe('transcribe upload cap', () => {
     expect(transcribeBuffer).not.toHaveBeenCalled();
     expect(writeFile).not.toHaveBeenCalled();
     expect(lectureCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe('transcribe allowance and duration', () => {
+  beforeEach(() => {
+    transcribeBuffer.mockClear();
+    transcribeYouTube.mockClear();
+    aiUsageUpsert.mockClear();
+    aiUsageFindUnique.mockResolvedValue(null);
+    writeFile.mockClear();
+    lectureCreate.mockClear();
+  });
+
+  function uploadForm(extra?: (form: FormData) => void): FormData {
+    const form = new FormData();
+    form.append('file', new File([new Uint8Array([1, 2, 3])], 'lesson.mp3', { type: 'audio/mpeg' }));
+    extra?.(form);
+    return form;
+  }
+
+  it('does not charge when the provider fails', async () => {
+    signIn();
+    transcribeBuffer.mockRejectedValue(new Error('provider down'));
+    const res = await transcribeRoute.POST(makeUploadRequest('/api/transcribe', uploadForm()));
+    expect(res.status).toBe(500);
+    expect(aiUsageUpsert).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(lectureCreate).not.toHaveBeenCalled();
+  });
+
+  it('charges once after a successful transcription', async () => {
+    signIn();
+    const res = await transcribeRoute.POST(makeUploadRequest('/api/transcribe', uploadForm()));
+    expect(res.status).toBe(200);
+    expect(aiUsageUpsert).toHaveBeenCalledTimes(1);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(lectureCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses with 429 before calling the provider once the day is spent', async () => {
+    signIn();
+    aiUsageFindUnique.mockResolvedValue({ count: 5 });
+    const res = await transcribeRoute.POST(makeUploadRequest('/api/transcribe', uploadForm()));
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({
+      error: 'Daily transcription limit reached (5 per day). Try again tomorrow.',
+      remaining: 0,
+      limit: 5,
+    });
+    expect(transcribeBuffer).not.toHaveBeenCalled();
+    expect(aiUsageUpsert).not.toHaveBeenCalled();
+  });
+
+  it('passes the audio length the browser read to the transcription service', async () => {
+    signIn();
+    await transcribeRoute.POST(
+      makeUploadRequest('/api/transcribe', uploadForm((form) => form.append('duration', '12.5'))),
+    );
+    expect(transcribeBuffer).toHaveBeenCalledWith(expect.anything(), 'lesson.mp3', 'audio/mpeg', {
+      duration: 12.5,
+    });
+  });
+
+  it('ignores a duration that is not a usable number', async () => {
+    signIn();
+    await transcribeRoute.POST(
+      makeUploadRequest('/api/transcribe', uploadForm((form) => form.append('duration', 'not-a-number'))),
+    );
+    expect(transcribeBuffer).toHaveBeenCalledWith(expect.anything(), 'lesson.mp3', 'audio/mpeg', {
+      duration: undefined,
+    });
+  });
+});
+
+describe('transcribe audio cleanup', () => {
+  beforeEach(() => {
+    transcribeBuffer.mockClear();
+    writeFile.mockClear();
+    unlink.mockClear();
+    lectureCreate.mockClear();
+  });
+
+  function uploadForm(): FormData {
+    const form = new FormData();
+    form.append('file', new File([new Uint8Array([1, 2, 3])], 'lesson.mp3', { type: 'audio/mpeg' }));
+    return form;
+  }
+
+  it('deletes the stored audio when the lecture row fails to land', async () => {
+    signIn();
+    lectureCreate.mockRejectedValueOnce(new Error('database is locked'));
+    const res = await transcribeRoute.POST(makeUploadRequest('/api/transcribe', uploadForm()));
+    expect(res.status).toBe(500);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(unlink).toHaveBeenCalledTimes(1);
+    expect(unlink.mock.calls[0][0]).toBe(writeFile.mock.calls[0][0]);
+  });
+
+  it('keeps the stored audio when the lecture lands', async () => {
+    signIn();
+    const res = await transcribeRoute.POST(makeUploadRequest('/api/transcribe', uploadForm()));
+    expect(res.status).toBe(200);
+    expect(unlink).not.toHaveBeenCalled();
+  });
+});
+
+describe('deck counts', () => {
+  beforeEach(() => {
+    cardGroupBy.mockReset();
+    cardGroupBy.mockResolvedValue([
+      { source: 'awl', _count: { _all: 549 } },
+      { source: 'manual', _count: { _all: 2 } },
+    ]);
+  });
+
+  it('returns per-deck counts without shipping the cards', async () => {
+    signIn();
+    const res = await decksRoute.GET(makeRequest('/api/cards/decks'));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ awl: 549, manual: 2 });
+    const arg = cardGroupBy.mock.calls[0][0] as { by: string[]; where: unknown };
+    expect(arg.by).toEqual(['source']);
+    expect(arg.where).toEqual({ OR: [{ ownerId: null }, { ownerId: 'u1' }] });
+  });
+
+  it('refuses without a session', async () => {
+    signOut();
+    const res = await decksRoute.GET(makeRequest('/api/cards/decks'));
+    expect(res.status).toBe(401);
+    expect(cardGroupBy).not.toHaveBeenCalled();
+  });
+});
+
+describe('transcribe capability probe', () => {
+  beforeEach(() => {
+    youtubeToolsAvailable.mockClear();
+  });
+
+  it('tells the page whether YouTube transcription can run here', async () => {
+    signIn();
+    youtubeToolsAvailable.mockResolvedValue(false);
+    const res = await transcribeRoute.GET(makeRequest('/api/transcribe'));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ youtube: false });
+  });
+
+  it('refuses the probe without a session', async () => {
+    signOut();
+    const res = await transcribeRoute.GET(makeRequest('/api/transcribe'));
+    expect(res.status).toBe(401);
+    expect(youtubeToolsAvailable).not.toHaveBeenCalled();
+  });
+});
+
+// P0: open sign-up turns the daily AI and transcription allowance into a farm on the
+// operator's key, so registration is closed by default once an account exists.
+describe('registration policy', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  function registerRequest(body: Record<string, unknown>, ip: string): NextRequest {
+    return new NextRequest(new URL('/api/auth/register', 'http://localhost'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': ip },
+      body: JSON.stringify(body),
+    });
+  }
+
+  // Fails the input rules, so reaching them proves the gate let the request through.
+  const bad = { username: 'a', password: 'short' };
+
+  beforeEach(() => {
+    vi.stubEnv('TRUST_PROXY', '1');
+    vi.stubEnv('REGISTRATION_OPEN', '');
+    vi.stubEnv('REGISTRATION_CODE', '');
+    userCount.mockResolvedValue(1);
+    userFindUnique.mockClear();
+  });
+
+  it('is closed by default once an account exists', async () => {
+    const res = await registerRoute.POST(registerRequest(bad, '198.51.100.1'));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'Registration is closed.' });
+    expect(userFindUnique).not.toHaveBeenCalled();
+  });
+
+  it('still bootstraps an install that has no account yet', async () => {
+    userCount.mockResolvedValue(0);
+    const res = await registerRoute.POST(registerRequest(bad, '198.51.100.2'));
+    expect(res.status).toBe(400);
+  });
+
+  it('requires the invite code when one is configured', async () => {
+    vi.stubEnv('REGISTRATION_CODE', 'let-me-in');
+    const wrong = await registerRoute.POST(registerRequest({ ...bad, code: 'nope' }, '198.51.100.3'));
+    expect(wrong.status).toBe(403);
+    expect(await wrong.json()).toEqual({ error: 'A valid invite code is required.' });
+
+    const right = await registerRoute.POST(
+      registerRequest({ ...bad, code: 'let-me-in' }, '198.51.100.4'),
+    );
+    expect(right.status).toBe(400);
+  });
+
+  it('stays open when REGISTRATION_OPEN is set', async () => {
+    vi.stubEnv('REGISTRATION_OPEN', '1');
+    const res = await registerRoute.POST(registerRequest(bad, '198.51.100.5'));
+    expect(res.status).toBe(400);
+    expect(userCount).not.toHaveBeenCalled();
+  });
+});
+
+// P1: the player seeks inside the file, which needs range support, and every audio
+// request used to scan the lecture table for (userId, audioUrl).
+describe('audio range requests', () => {
+  beforeEach(() => {
+    readFile.mockClear();
+    readFile.mockResolvedValue(Buffer.from('AUDIO-BYTES'));
+  });
+
+  function audioRequest(headers: Record<string, string> = {}): NextRequest {
+    return new NextRequest(new URL('/api/audio/my-audio.mp3', 'http://localhost'), {
+      method: 'GET',
+      headers,
+    });
+  }
+
+  const get = (headers?: Record<string, string>) =>
+    audioRoute.GET(audioRequest(headers), { params: { name: 'my-audio.mp3' } });
+
+  it('advertises ranges and sends the whole file when none is asked for', async () => {
+    signIn();
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.headers.get('accept-ranges')).toBe('bytes');
+    expect(res.headers.get('content-length')).toBe('11');
+    expect(await res.text()).toBe('AUDIO-BYTES');
+  });
+
+  it('answers a closed range with 206 and the requested slice', async () => {
+    signIn();
+    const res = await get({ range: 'bytes=0-4' });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe('bytes 0-4/11');
+    expect(res.headers.get('content-length')).toBe('5');
+    expect(await res.text()).toBe('AUDIO');
+  });
+
+  it('answers an open-ended range to the end of the file', async () => {
+    signIn();
+    const res = await get({ range: 'bytes=6-' });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe('bytes 6-10/11');
+    expect(await res.text()).toBe('BYTES');
+  });
+
+  it('answers a suffix range with the last bytes', async () => {
+    signIn();
+    const res = await get({ range: 'bytes=-5' });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe('bytes 6-10/11');
+    expect(await res.text()).toBe('BYTES');
+  });
+
+  it('clamps an end past the file instead of failing', async () => {
+    signIn();
+    const res = await get({ range: 'bytes=8-999' });
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe('bytes 8-10/11');
+    expect(await res.text()).toBe('TES');
+  });
+
+  it('refuses an unsatisfiable or malformed range with 416', async () => {
+    signIn();
+    for (const range of ['bytes=99-', 'bytes=5-2', 'bytes=abc', 'bytes=-']) {
+      const res = await get({ range });
+      expect(res.status, range).toBe(416);
+      expect(res.headers.get('content-range'), range).toBe('bytes */11');
+    }
+  });
+
+  it('still refuses a file the caller does not own', async () => {
+    signIn();
+    const res = await audioRoute.GET(audioRequest({ range: 'bytes=0-4' }), {
+      params: { name: 'their-audio.mp3' },
+    });
+    expect(res.status).toBe(404);
+    expect(readFile).not.toHaveBeenCalled();
   });
 });

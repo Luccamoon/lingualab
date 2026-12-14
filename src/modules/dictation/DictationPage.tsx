@@ -196,6 +196,29 @@ function LectureRow({
   );
 }
 
+/**
+ * Read the audio length in the browser. The server needs it to lay out a timeline
+ * when the transcription provider answers with plain text and no timestamps.
+ */
+async function readAudioDuration(file: File): Promise<number | undefined> {
+  const url = URL.createObjectURL(file);
+  try {
+    const seconds = await new Promise<number>((resolve, reject) => {
+      const audio = new Audio();
+      audio.preload = 'metadata';
+      audio.onloadedmetadata = () => resolve(audio.duration);
+      audio.onerror = () => reject(new Error('could not read audio metadata'));
+      audio.src = url;
+    });
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+  } catch {
+    // An unknown length is fine: the server falls back to an estimate.
+    return undefined;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 function TranscribeForm({ onDone }: { onDone: () => void }) {
   const { t } = useI18n();
   const [url, setUrl] = useState('');
@@ -203,6 +226,23 @@ function TranscribeForm({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  // null while the probe is in flight; false once we know yt-dlp or ffmpeg is missing.
+  const [youtubeReady, setYoutubeReady] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/transcribe')
+      .then((res) => (res.ok ? (res.json() as Promise<{ youtube?: boolean }>) : null))
+      .then((body) => {
+        if (active) setYoutubeReady(Boolean(body?.youtube));
+      })
+      .catch(() => {
+        if (active) setYoutubeReady(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function submitYouTube() {
     if (!url.trim()) return;
@@ -235,6 +275,8 @@ function TranscribeForm({ onDone }: { onDone: () => void }) {
       const form = new FormData();
       form.append('file', file);
       form.append('title', title || file.name);
+      const duration = await readAudioDuration(file);
+      if (duration) form.append('duration', String(duration));
       const res = await fetch('/api/transcribe', { method: 'POST', headers: localDayHeader(), body: form });
       notifyUnauthorized(res);
       const body = await res.json();
@@ -262,11 +304,12 @@ function TranscribeForm({ onDone }: { onDone: () => void }) {
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           placeholder={t('YouTube URL')}
-          className="min-w-[16rem] flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-emerald-500/60"
+          disabled={youtubeReady === false}
+          className="min-w-[16rem] flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-emerald-500/60 disabled:opacity-40"
         />
         <button
           onClick={() => void submitYouTube()}
-          disabled={busy || !url.trim()}
+          disabled={busy || !url.trim() || youtubeReady === false}
           className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-40"
         >
           {busy ? t('Working…') : t('Transcribe URL')}
@@ -287,6 +330,13 @@ function TranscribeForm({ onDone }: { onDone: () => void }) {
       </div>
       {message ? <p className="mt-3 text-sm text-emerald-300">{message}</p> : null}
       {error ? <p className="mt-3 text-sm text-rose-400">{t(error)}</p> : null}
+      {youtubeReady === false ? (
+        <p className="mt-2 text-xs text-amber-300">
+          {t(
+            'YouTube transcription is unavailable here: install yt-dlp and ffmpeg, then restart the server.',
+          )}
+        </p>
+      ) : null}
       <p className="mt-2 text-xs text-zinc-600">
         {t('Needs a Whisper key in .env. YouTube also needs yt-dlp + ffmpeg installed.')}
       </p>
@@ -360,6 +410,12 @@ function DictationRunner({ d }: { d: ReturnType<typeof useDictation> }) {
             </select>
           </label>
         </div>
+
+        {player.hasAudio ? null : (
+          <p className="mt-4 text-center text-xs text-amber-300">
+            {t('The original audio is unavailable, so your browser reads this sentence aloud instead.')}
+          </p>
+        )}
 
         <textarea
           ref={inputRef}

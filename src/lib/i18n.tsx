@@ -154,6 +154,8 @@ export const ZH: Record<string, string> = {
   'Working…': '处理中…',
   'Needs a Whisper key in .env. YouTube also needs yt-dlp + ffmpeg installed.':
     '需要在 .env 配置 Whisper 密钥；YouTube 还需安装 yt-dlp 与 ffmpeg。',
+  'YouTube transcription is unavailable here: install yt-dlp and ffmpeg, then restart the server.':
+    '此环境无法进行 YouTube 转写：请安装 yt-dlp 与 ffmpeg 后重启服务。',
   'Rename': '重命名',
   'Delete': '删除',
   'Save': '保存',
@@ -162,6 +164,8 @@ export const ZH: Record<string, string> = {
   'Back to lectures': '返回讲座列表',
   '▶ Play segment (Alt+R)': '▶ 播放本句 (Alt+R)',
   'Playing…': '播放中…',
+  'The original audio is unavailable, so your browser reads this sentence aloud instead.':
+    '原音频不可用，改由浏览器语音合成朗读本句。',
   'Speed': '速度',
   'Type what you hear, then Ctrl+Enter to check': '打出你听到的内容，按 Ctrl+Enter 检查',
   'Check (Ctrl+Enter)': '检查 (Ctrl+Enter)',

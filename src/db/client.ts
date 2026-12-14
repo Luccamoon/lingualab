@@ -44,6 +44,11 @@ export async function fetchCards(source?: string): Promise<Card[]> {
   return json<Card[]>(await fetch(url));
 }
 
+/** Per-deck card counts, without downloading the cards themselves. */
+export async function fetchDeckCounts(): Promise<Record<string, number>> {
+  return json<Record<string, number>>(await fetch('/api/cards/decks'));
+}
+
 export async function createCard(card: Card): Promise<Card> {
   return json<Card>(await post('/api/cards', card));
 }

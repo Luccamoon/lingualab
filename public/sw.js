@@ -5,7 +5,7 @@
  *  - GET /api/*: network-first with cache fallback (read offline)
  *  - non-GET /api/* while offline: queue in IndexedDB, replay on 'sync' event
  */
-const VERSION = 'lingualab-v3';
+const VERSION = 'lingualab-v4';
 const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -136,13 +136,19 @@ self.addEventListener('fetch', (event) => {
       return;
     }
     if (request.method !== 'GET') {
-      // File uploads cannot be replayed from a text copy of the body.
+      // File uploads cannot be replayed from a text copy of the body, so they are
+      // never queued. They must still reach the network when the browser is online:
+      // answering 503 unconditionally made every audio upload fail for anyone who
+      // had this worker installed.
       if ((request.headers.get('Content-Type') || '').includes('multipart/form-data')) {
         event.respondWith(
-          new Response(JSON.stringify({ error: 'offline: file uploads are not queued' }), {
-            status: 503,
-            headers: { 'Content-Type': 'application/json' },
-          }),
+          fetch(request.clone()).catch(
+            () =>
+              new Response(JSON.stringify({ error: 'offline: file uploads are not queued' }), {
+                status: 503,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+          ),
         );
         return;
       }
