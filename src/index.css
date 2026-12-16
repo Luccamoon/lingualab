@@ -14,6 +14,24 @@ body {
   @apply bg-emerald-500/30;
 }
 
+/* One orchestrated entrance for the content column, rather than scattered micro
+   animations. Mount-only on purpose: re-running it on every tab change would
+   restart the animation under the learner's hands mid-session. */
+@keyframes lingualab-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ll-rise {
+  animation: lingualab-rise 0.35s ease-out both;
+}
+
 /* Accessibility: always-visible keyboard focus ring. */
 :focus-visible {
   outline: 2px solid #34d399;

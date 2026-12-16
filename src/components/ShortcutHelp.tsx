@@ -83,7 +83,7 @@ export function ShortcutHelp() {
       <button
         onClick={() => setOpen(true)}
         aria-label="Keyboard shortcuts help"
-        className="fixed bottom-4 left-4 z-40 flex h-9 w-9 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900 font-mono text-sm text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-300"
+        className="fixed bottom-4 left-4 z-40 flex h-9 w-9 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900 font-mono text-sm text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-300 lg:left-[17rem]"
       >
         ?
       </button>

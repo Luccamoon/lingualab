@@ -22,6 +22,9 @@ export const ZH: Record<string, string> = {
   'Review': '复习',
   'Wordbook': '词书',
   'Dashboard': '仪表盘',
+  'Practice': '练习',
+  'Remember': '记忆',
+  'Progress': '进度',
   'Offline-first · your data stays in your own database': '离线优先 · 数据保存在你自己的数据库中',
 
   // Deck picker

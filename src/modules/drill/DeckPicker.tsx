@@ -3,7 +3,7 @@
 import { useApiQuery } from '../../lib/useApiQuery';
 import { fetchDeckCounts } from '../../db/client';
 import { Skeleton } from '../../components/Skeleton';
-import { useI18n, Bi } from '../../lib/i18n';
+import { useI18n, Bi, ZH } from '../../lib/i18n';
 import type { CardSource } from '../../types';
 
 const DECKS: { id: CardSource; title: string; desc: string }[] = [
@@ -19,7 +19,7 @@ interface Props {
 }
 
 export function DeckPicker({ onPick }: Props) {
-  const { t } = useI18n();
+  const { t, mode } = useI18n();
   const { data: counts } = useApiQuery(() => fetchDeckCounts(), []);
 
   return (
@@ -42,13 +42,18 @@ export function DeckPicker({ onPick }: Props) {
               key={deck.id}
               disabled={disabled}
               onClick={() => onPick(deck.id)}
-              className={`rounded-xl border p-5 text-left transition-colors ${
+              className={`rounded-xl border p-5 text-left ${
                 disabled
-                  ? 'cursor-not-allowed border-zinc-800 bg-zinc-900/40 opacity-60'
-                  : 'border-zinc-800 bg-zinc-900/60 hover:border-emerald-500/50 hover:bg-zinc-900'
+                  ? 'cursor-not-allowed border-zinc-800 bg-zinc-900/40 opacity-60 transition-colors'
+                  : 'border-zinc-800 bg-zinc-900/60 transition-all hover:-translate-y-0.5 hover:border-emerald-500/50 hover:bg-zinc-900 hover:shadow-lg hover:shadow-emerald-500/5'
               }`}
             >
-              <div className="text-base font-semibold text-zinc-100">{t(deck.title)}</div>
+              <div className="text-base font-semibold text-zinc-100">
+                {deck.title}
+                {mode === 'bi' && ZH[deck.title] ? (
+                  <span className="mt-0.5 block text-xs font-normal text-zinc-500">{ZH[deck.title]}</span>
+                ) : null}
+              </div>
               <div className="mt-1 text-xs leading-relaxed text-zinc-400"><Bi en={deck.desc} /></div>
               <div className="mt-4 font-mono text-sm text-emerald-300">
                 {count} {count === 1 ? 'card' : 'cards'}
