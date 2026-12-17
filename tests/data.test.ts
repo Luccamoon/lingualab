@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import awl from '../src/data/awl.json';
+import business from '../src/data/business.json';
 import csTerms from '../src/data/cs-terms.json';
 import ielts from '../src/data/ielts.json';
 import { maskTarget } from '../src/lib/typing';
@@ -13,6 +14,7 @@ interface SeedEntry {
 
 const decks: Array<[string, SeedEntry[]]> = [
   ['awl', awl],
+  ['business', business],
   ['cs-terms', csTerms],
   ['ielts', ielts],
 ];

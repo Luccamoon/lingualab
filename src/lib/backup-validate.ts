@@ -23,7 +23,7 @@ export interface Backup {
   settings: SettingRow[];
 }
 
-const CARD_SOURCES = new Set(['awl', 'cs-term', 'ielts', 'lecture', 'paper', 'manual']);
+const CARD_SOURCES = new Set(['awl', 'business', 'cs-term', 'ielts', 'lecture', 'paper', 'manual']);
 
 function isSrs(value: unknown): value is SrsState {
   const s = value as SrsState | undefined;

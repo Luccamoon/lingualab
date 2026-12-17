@@ -95,6 +95,7 @@ export function DashboardPage() {
     { label: 'Academic Word List', value: cards.filter((c) => c.source === 'awl').length, color: '#34d399' },
     { label: 'CS & Technical Terms', value: cards.filter((c) => c.source === 'cs-term').length, color: '#38bdf8' },
     { label: 'IELTS Core Vocabulary', value: cards.filter((c) => c.source === 'ielts').length, color: '#fb923c' },
+    { label: 'Business Core Vocabulary', value: cards.filter((c) => c.source === 'business').length, color: '#f87171' },
     { label: 'My Wordbook', value: cards.filter((c) => c.source === 'manual').length, color: '#fbbf24' },
     { label: 'Paper Terms', value: cards.filter((c) => c.source === 'paper').length, color: '#a78bfa' },
     { label: 'Lecture', value: cards.filter((c) => c.source === 'lecture').length, color: '#f472b6' },

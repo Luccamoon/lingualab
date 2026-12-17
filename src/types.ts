@@ -1,7 +1,7 @@
 // Core data model for LinguaLab.
 
-export type CardSource = 'awl' | 'cs-term' | 'ielts' | 'lecture' | 'paper' | 'manual';
-export type DeckId = 'awl' | 'cs-term' | 'ielts' | 'manual' | 'paper';
+export type CardSource = 'awl' | 'business' | 'cs-term' | 'ielts' | 'lecture' | 'paper' | 'manual';
+export type DeckId = 'awl' | 'business' | 'cs-term' | 'ielts' | 'manual' | 'paper';
 export type SessionType = 'typing' | 'review' | 'dictation' | 'reading' | 'speaking' | 'writing';
 
 export interface SrsState {

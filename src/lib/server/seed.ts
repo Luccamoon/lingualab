@@ -1,6 +1,7 @@
 import { prisma } from './prisma';
 import { seedCardId } from '../id';
 import awl from '../../data/awl.json';
+import business from '../../data/business.json';
 import csTerms from '../../data/cs-terms.json';
 import ielts from '../../data/ielts.json';
 
@@ -11,7 +12,7 @@ interface SeedEntry {
   context: string;
 }
 
-const SEED_SOURCES = new Set(['awl', 'cs-term', 'ielts']);
+const SEED_SOURCES = new Set(['awl', 'business', 'cs-term', 'ielts']);
 
 function rows(entries: SeedEntry[], source: string) {
   // Content columns only: scheduling lives in UserCard now, and passing the dropped
@@ -29,6 +30,7 @@ function rows(entries: SeedEntry[], source: string) {
 async function runSeed(): Promise<void> {
   const all = [
     ...rows(awl as SeedEntry[], 'awl'),
+    ...rows(business as SeedEntry[], 'business'),
     ...rows(csTerms as SeedEntry[], 'cs-term'),
     ...rows(ielts as SeedEntry[], 'ielts'),
   ];

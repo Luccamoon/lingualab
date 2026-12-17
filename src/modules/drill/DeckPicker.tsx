@@ -10,6 +10,7 @@ const DECKS: { id: CardSource; title: string; desc: string }[] = [
   { id: 'awl', title: 'Academic Word List', desc: 'High-frequency academic vocabulary for lectures and papers.' },
   { id: 'cs-term', title: 'CS & Technical Terms', desc: 'Core computer science terms you meet in labs and docs.' },
   { id: 'ielts', title: 'IELTS Core Vocabulary', desc: 'High-frequency IELTS words across common exam topics.' },
+  { id: 'business', title: 'Business Core Vocabulary', desc: 'High-frequency business terms across finance, marketing, management and accounting.' },
   { id: 'manual', title: 'My Wordbook', desc: 'Your custom deck: missed words and JSON imports.' },
   { id: 'paper', title: 'Paper Terms', desc: 'Terms you pushed from Reading Lab annotations.' },
 ];

@@ -34,6 +34,8 @@ export const ZH: Record<string, string> = {
   'CS & Technical Terms': '计算机专业术语',
   'IELTS Core Vocabulary': '雅思核心词汇',
   'High-frequency IELTS words across common exam topics.': '覆盖常考话题的雅思高频词汇。',
+  'Business Core Vocabulary': '商科核心词汇',
+  'High-frequency business terms across finance, marketing, management and accounting.': '覆盖金融、市场、管理与会计的商科高频词汇。',
   'My Wordbook': '我的词书',
   'Paper Terms': '论文术语',
   'High-frequency academic vocabulary for lectures and papers.': '讲座与论文中的高频学术词汇。',

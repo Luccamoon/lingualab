@@ -11,7 +11,7 @@ import path from 'node:path';
 const prisma = new PrismaClient();
 const SNAPSHOT = path.join('prisma', 'migration-snapshot.json');
 const LEGACY_ID = 'legacy-owner';
-const SEED_SOURCES = new Set(['awl', 'cs-term', 'ielts']);
+const SEED_SOURCES = new Set(['awl', 'business', 'cs-term', 'ielts']);
 
 const mode = ['--snapshot', '--apply', '--verify'].find((m) => process.argv.includes(m));
 if (!mode) {
